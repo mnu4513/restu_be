@@ -52,6 +52,11 @@ const viaSmtp = ({ to, subject, html, attachments }) =>
 
 const providers = [resend && ["resend", viaResend], smtp && ["smtp", viaSmtp]].filter(Boolean);
 
+// Hosts such as Render's free plan block outgoing SMTP. After a connection
+// failure, skip SMTP for a while instead of making every request wait.
+const CONNECTION_ERRORS = new Set(["ETIMEDOUT", "ECONNREFUSED", "ECONNRESET", "ESOCKET", "ECONNECTION", "EDNS", "ENETUNREACH"]);
+const pausedUntil = {};
+
 // Sends an email and reports whether it went out. It never throws, so a mail
 // problem can't break an order or a status change.
 exports.sendEmail = async ({ to, subject, html, attachments = [] }) => {
@@ -61,11 +66,13 @@ exports.sendEmail = async ({ to, subject, html, attachments = [] }) => {
     return false;
   }
   for (const [name, send] of providers) {
+    if (pausedUntil[name] > Date.now()) continue;
     try {
       await send({ to, subject, html, attachments });
       return true;
     } catch (err) {
       console.error(`✉️  ${name} could not send "${subject}":`, (err.message || "").slice(0, 200));
+      if (name === "smtp" && CONNECTION_ERRORS.has(err.code)) pausedUntil.smtp = Date.now() + 30 * 60 * 1000;
     }
   }
   return false;

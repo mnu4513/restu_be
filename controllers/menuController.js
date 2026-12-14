@@ -1,461 +1,89 @@
 const Menu = require("../models/Menu");
+const { handle, fail, escapeRegex, isObjectId } = require("../utils/http");
+const { CATEGORIES } = require("../config/constants");
 
-// Allowed major categories and their sub-categories
-const categorySubCategories = {
-  food: [
-    "starter",
-    "main",
-    "dessert",
-    "beverage",
-    "sweet",
-    "snack",
-  ],
-
-  store: [
-    "toy",
-    "stationery",
-    "grocery",
-    "personal_care",
-    "grooming",
-    "clothing",
-    "footwear",
-    "household",
-    "electronics",
-    "other",
-  ],
+const SORTS = {
+  featured: { isFeatured: -1, createdAt: -1 },
+  newest: { createdAt: -1 },
+  price_asc: { finalPrice: 1 },
+  price_desc: { finalPrice: -1 },
+  name: { name: 1 },
 };
 
-
-// @desc Get all menu items
-// @route GET /api/menu
-exports.getMenu = async (req, res) => {
-  try {
-    const items = await Menu.find();
-
-    res.json(items);
-  } catch (err) {
-    console.error("🔥 Get Menu Error:", err);
-
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
+// GET /api/menu?category=&subCategory=&q=&veg=1&featured=1&available=1&sort=
+exports.getMenu = handle(async (req, res) => {
+  const { category, subCategory, q, veg, featured, available, sort } = req.query;
+  const filter = {};
+  if (category) {
+    if (!CATEGORIES[category]) fail(400, "Unknown category");
+    filter.category = category;
   }
-};
-
-
-// @desc Add new menu item (Admin only)
-// @route POST /api/menu
-exports.addMenuItem = async (req, res) => {
-  try {
-    const {
-      name,
-      description,
-      thumbnail,
-      images,
-      price,
-      discount,
-      category,
-      subCategory,
-      isAvailable,
-    } = req.body;
-
-
-    // --------------------------------------------------
-    // Validation
-    // --------------------------------------------------
-
-    // Name
-    if (!name) {
-      return res.status(400).json({
-        success: false,
-        message: "Name is required",
-      });
-    }
-
-    if (!name.trim() || name.trim().length < 2) {
-      return res.status(400).json({
-        success: false,
-        message: "Name must be at least 2 characters",
-      });
-    }
-
-
-    // Description
-    if (!description) {
-      return res.status(400).json({
-        success: false,
-        message: "Description is required",
-      });
-    }
-
-    if (!description.trim() || description.trim().length < 5) {
-      return res.status(400).json({
-        success: false,
-        message: "Description must be at least 5 characters",
-      });
-    }
-
-
-    // Thumbnail
-    if (!thumbnail) {
-      return res.status(400).json({
-        success: false,
-        message: "Thumbnail image is required",
-      });
-    }
-
-
-    // Price
-    if (price === undefined || price === null || price === "") {
-      return res.status(400).json({
-        success: false,
-        message: "Price is required",
-      });
-    }
-
-    if (isNaN(price) || Number(price) < 1) {
-      return res.status(400).json({
-        success: false,
-        message: "Price must be a number greater than or equal to 1",
-      });
-    }
-
-
-    // Discount
-    if (
-      discount !== undefined &&
-      discount !== null &&
-      discount !== "" &&
-      (isNaN(discount) ||
-        Number(discount) < 0 ||
-        Number(discount) > 100)
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Discount must be a number between 0 and 100",
-      });
-    }
-
-
-    // Major category
-    if (!category) {
-      return res.status(400).json({
-        success: false,
-        message: "Category is required",
-      });
-    }
-
-    if (!["food", "store"].includes(category)) {
-      return res.status(400).json({
-        success: false,
-        message: "Category must be either 'food' or 'store'",
-      });
-    }
-
-
-    // Sub-category
-    if (!subCategory) {
-      return res.status(400).json({
-        success: false,
-        message: "Sub-category is required",
-      });
-    }
-
-    if (!categorySubCategories[category].includes(subCategory)) {
-      return res.status(400).json({
-        success: false,
-        message: `Invalid sub-category '${subCategory}' for category '${category}'`,
-      });
-    }
-
-
-    // Images
-    if (images !== undefined && !Array.isArray(images)) {
-      return res.status(400).json({
-        success: false,
-        message: "Images must be an array",
-      });
-    }
-
-
-    // isAvailable
-    if (
-      isAvailable !== undefined &&
-      typeof isAvailable !== "boolean"
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "isAvailable must be a boolean (true/false)",
-      });
-    }
-
-
-    // --------------------------------------------------
-    // Create new menu item
-    // --------------------------------------------------
-
-    const newItem = await Menu.create({
-      name: name.trim(),
-      description: description.trim(),
-      thumbnail: String(thumbnail),
-      images: Array.isArray(images) ? images : [],
-      price: Number(price),
-      discount:
-        discount !== undefined &&
-        discount !== null &&
-        discount !== ""
-          ? Number(discount)
-          : 0,
-      category,
-      subCategory,
-      isAvailable: isAvailable ?? true,
-    });
-
-
-    res.status(201).json({
-      success: true,
-      message: "Menu item added successfully",
-      item: newItem,
-    });
-
-  } catch (err) {
-    console.error("🔥 Add Menu Error:", err);
-
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
+  if (subCategory) filter.subCategory = String(subCategory);
+  if (veg === "1") filter.isVeg = { $ne: false };
+  if (featured === "1") filter.isFeatured = true;
+  if (available === "1") filter.isAvailable = true;
+  if (q) {
+    const rx = new RegExp(escapeRegex(String(q).trim().slice(0, 60)), "i");
+    filter.$or = [{ name: rx }, { description: rx }];
   }
-};
+  const items = await Menu.find(filter).sort(SORTS[sort] || SORTS.featured).lean();
+  res.json(items);
+});
 
+// GET /api/menu/:id  (with up to 4 related items from the same sub-category)
+exports.getMenuItem = handle(async (req, res) => {
+  if (!isObjectId(req.params.id)) fail(404, "Item not found");
+  const item = await Menu.findById(req.params.id).lean();
+  if (!item) fail(404, "Item not found");
+  const related = await Menu.find({
+    _id: { $ne: item._id },
+    category: item.category,
+    subCategory: item.subCategory,
+    isAvailable: true,
+  })
+    .limit(4)
+    .lean();
+  res.json({ success: true, item, related });
+});
 
-// @desc Update menu item
-// @route PUT /api/menu/:id
-exports.updateMenuItem = async (req, res) => {
-  try {
-    const item = await Menu.findById(req.params.id);
+const FIELDS = [
+  "name", "description", "thumbnail", "images", "price", "discount", "category",
+  "subCategory", "isAvailable", "isVeg", "isFeatured", "unit", "prepTime",
+];
 
-    if (!item) {
-      return res.status(404).json({
-        success: false,
-        message: "Item not found",
-      });
-    }
-
-
-    // --------------------------------------------------
-    // Whitelisted fields only
-    // --------------------------------------------------
-
-    const allowedFields = [
-      "name",
-      "description",
-      "thumbnail",
-      "images",
-      "price",
-      "discount",
-      "category",
-      "subCategory",
-      "isAvailable",
-    ];
-
-
-    allowedFields.forEach((field) => {
-      if (req.body[field] !== undefined) {
-        item[field] = req.body[field];
-      }
-    });
-
-
-    // --------------------------------------------------
-    // Validation
-    // --------------------------------------------------
-
-    // Name
-    if (!item.name) {
-      return res.status(400).json({
-        success: false,
-        message: "Name is required",
-      });
-    }
-
-    if (!item.name.trim() || item.name.trim().length < 2) {
-      return res.status(400).json({
-        success: false,
-        message: "Name must be at least 2 characters",
-      });
-    }
-
-
-    // Description
-    if (!item.description) {
-      return res.status(400).json({
-        success: false,
-        message: "Description is required",
-      });
-    }
-
-    if (
-      !item.description.trim() ||
-      item.description.trim().length < 5
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Description must be at least 5 characters",
-      });
-    }
-
-
-    // Thumbnail
-    if (!item.thumbnail) {
-      return res.status(400).json({
-        success: false,
-        message: "Thumbnail image is required",
-      });
-    }
-
-
-    // Price
-    if (
-      item.price === undefined ||
-      item.price === null ||
-      item.price === ""
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Price is required",
-      });
-    }
-
-    if (isNaN(item.price) || Number(item.price) < 1) {
-      return res.status(400).json({
-        success: false,
-        message: "Price must be a number greater than or equal to 1",
-      });
-    }
-
-
-    // Discount
-    if (
-      item.discount !== undefined &&
-      item.discount !== null &&
-      item.discount !== "" &&
-      (isNaN(item.discount) ||
-        Number(item.discount) < 0 ||
-        Number(item.discount) > 100)
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Discount must be a number between 0 and 100",
-      });
-    }
-
-
-    // Major category
-    if (!item.category) {
-      return res.status(400).json({
-        success: false,
-        message: "Category is required",
-      });
-    }
-
-    if (!["food", "store"].includes(item.category)) {
-      return res.status(400).json({
-        success: false,
-        message: "Category must be either 'food' or 'store'",
-      });
-    }
-
-
-    // Sub-category
-    if (!item.subCategory) {
-      return res.status(400).json({
-        success: false,
-        message: "Sub-category is required",
-      });
-    }
-
-    if (!categorySubCategories[item.category].includes(item.subCategory)) {
-      return res.status(400).json({
-        success: false,
-        message: `Invalid sub-category '${item.subCategory}' for category '${item.category}'`,
-      });
-    }
-
-
-    // Images
-    if (item.images !== undefined && !Array.isArray(item.images)) {
-      return res.status(400).json({
-        success: false,
-        message: "Images must be an array",
-      });
-    }
-
-
-    // isAvailable
-    if (
-      item.isAvailable !== undefined &&
-      typeof item.isAvailable !== "boolean"
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "isAvailable must be a boolean (true/false)",
-      });
-    }
-
-
-    // --------------------------------------------------
-    // Save
-    // --------------------------------------------------
-    // pre("save") will automatically recalculate finalPrice
-
-    await item.save();
-
-
-    res.json({
-      success: true,
-      message: "Menu item updated successfully",
-      item,
-    });
-
-  } catch (err) {
-    console.error("🔥 Update Menu Error:", err);
-
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
+const pick = (body) => {
+  const out = {};
+  for (const f of FIELDS) if (body[f] !== undefined) out[f] = body[f];
+  if (out.price !== undefined) out.price = Number(out.price);
+  if (out.discount !== undefined) out.discount = Number(out.discount || 0);
+  if (out.prepTime !== undefined) out.prepTime = Number(out.prepTime || 0);
+  if (out.images !== undefined && !Array.isArray(out.images)) fail(400, "Images must be a list");
+  for (const b of ["isAvailable", "isVeg", "isFeatured"]) {
+    if (out[b] !== undefined && typeof out[b] !== "boolean") fail(400, `${b} must be true or false`);
   }
+  return out;
 };
 
+// POST /api/menu  (admin)
+exports.addMenuItem = handle(async (req, res) => {
+  const item = await Menu.create(pick(req.body));
+  res.status(201).json({ success: true, message: "Item added", item });
+});
 
-// @desc Delete menu item
-// @route DELETE /api/menu/:id
-exports.deleteMenuItem = async (req, res) => {
-  try {
-    const item = await Menu.findById(req.params.id);
+// PUT /api/menu/:id  (admin) - partial updates are fine, e.g. { isAvailable: false }
+exports.updateMenuItem = handle(async (req, res) => {
+  if (!isObjectId(req.params.id)) fail(404, "Item not found");
+  const item = await Menu.findById(req.params.id);
+  if (!item) fail(404, "Item not found");
+  Object.assign(item, pick(req.body));
+  await item.save();
+  res.json({ success: true, message: "Item updated", item });
+});
 
-    if (!item) {
-      return res.status(404).json({
-        success: false,
-        message: "Item not found",
-      });
-    }
-
-    await item.deleteOne();
-
-    res.json({
-      success: true,
-      message: "Menu item deleted",
-    });
-
-  } catch (err) {
-    console.error("🔥 Delete Menu Error:", err);
-
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
-  }
-};
+// DELETE /api/menu/:id  (admin). Past orders keep their own copy of the item.
+exports.deleteMenuItem = handle(async (req, res) => {
+  if (!isObjectId(req.params.id)) fail(404, "Item not found");
+  const item = await Menu.findByIdAndDelete(req.params.id);
+  if (!item) fail(404, "Item not found");
+  res.json({ success: true, message: "Item deleted" });
+});

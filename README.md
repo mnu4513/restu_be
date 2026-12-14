@@ -1,0 +1,34 @@
+# Restu API (Express + MongoDB)
+
+## Run it
+
+```bash
+npm install
+cp .env.example .env    # fill in MONGO_URI, JWT_SECRET and the service keys
+npm run seed            # optional: sample menu + test accounts (local databases only)
+npm run dev             # http://localhost:5000
+```
+
+Seeded test accounts (password `password`): `admin@mail.com` (admin), `rider@mail.com` (rider), `guest@mail.com` (customer).
+
+Set `EMAIL_DISABLED=true` in development to log emails instead of sending them; sign-up codes are then printed in the server log.
+
+## Main endpoints
+
+| | |
+|---|---|
+| `GET /api/meta` | categories, delivery fee, free-delivery threshold, tax, cancel window |
+| `GET /api/menu?category=&q=&featured=1` · `GET /api/menu/:id` | public catalogue |
+| `POST /api/auth/send-otp` → `verify-otp` → `register` · `login` · `forgot-password` · `reset-password` | accounts |
+| `POST /api/order/quote` · `POST /api/order` (cash) · `GET /api/order/my` · `GET /api/order/:id/invoice` | orders |
+| `POST /api/payment/create-order` → `POST /api/payment/verify` | Razorpay; the amount is always priced on the server |
+| `/api/admin/stats`, `/orders`, `/orders/:id/status`, `/orders/:id/assign-delivery`, `/users` | admin |
+| `/api/delivery/dashboard`, `/orders`, `/orders/:id/accept`, `reject`, `status` | riders |
+
+Order status moves Pending → Accepted → Preparing → Out for Delivery → Delivered (or Cancelled); invalid jumps are refused.
+Socket.IO connections authenticate with the JWT (`auth: { token }`) and receive `orderCreated`, `orderUpdated` and `orderRemoved`.
+
+## Notes on existing data
+
+- Passwords are now hashed with bcrypt. Accounts that still have a plain-text password can sign in once and are converted automatically.
+- New orders store a copy of each item's name, price and photo, so history survives menu edits. Older orders fall back to the linked menu item.

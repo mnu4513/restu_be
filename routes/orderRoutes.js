@@ -1,41 +1,12 @@
-const express = require("express");
+const router = require("express").Router();
+const c = require("../controllers/orderController");
+const { protect, customer } = require("../middleware/authMiddleware");
 
-const {
-  placeOrder,
-  cancelOrder,
-  getUserOrders,
-} = require("../controllers/orderController");
-
-const { protect } = require("../middleware/authMiddleware");
-
-const router = express.Router();
-
-// ===============================
-// CUSTOMER ORDER ROUTES
-// ===============================
-
-// Place new order
-router.post("/", protect, placeOrder);
-
-// Cancel own order
-router.put("/:id/cancel", protect, cancelOrder);
-
-// Get logged-in user's orders
-router.get("/my", protect, getUserOrders);
-
-// 404 fallback
-router.all("/*", (req, res) => {
-  try {
-    res.status(404).json({
-      success: false,
-      message: "URL not found!",
-    });
-  } catch (err) {
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
-  }
-});
+router.post("/quote", c.quote);
+router.post("/", protect, customer, c.placeCodOrder);
+router.get("/my", protect, c.getMyOrders);
+router.get("/:id", protect, c.getMyOrder);
+router.get("/:id/invoice", protect, c.getInvoice);
+router.put("/:id/cancel", protect, c.cancelOrder);
 
 module.exports = router;

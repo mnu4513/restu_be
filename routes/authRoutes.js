@@ -1,20 +1,18 @@
-const express = require("express");
-const { registerUser, loginUser, getProfile, sendOtp, verifyOtp } = require("../controllers/authController");
+const router = require("express").Router();
+const rateLimit = require("express-rate-limit");
+const c = require("../controllers/authController");
 const { protect } = require("../middleware/authMiddleware");
 
-const router = express.Router();
+const strict = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Too many attempts. Please try again in a few minutes" } });
 
-router.post("/send-otp", sendOtp);
-router.post("/verify-otp", verifyOtp);
-router.post("/register", registerUser);
-router.post("/login", loginUser);
-router.get("/profile", protect, getProfile);  
-router.all('/*', (req, res) => {
-  try {
-    res.status(404).json({ message: "URL not found! ##########" });
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-});
+router.post("/send-otp", strict, c.sendOtp);
+router.post("/verify-otp", strict, c.verifyOtp);
+router.post("/register", strict, c.register);
+router.post("/login", strict, c.login);
+router.post("/forgot-password", strict, c.forgotPassword);
+router.post("/reset-password", strict, c.resetPassword);
+router.get("/profile", protect, c.getProfile);
+router.put("/profile", protect, c.updateProfile);
+router.put("/password", protect, strict, c.changePassword);
 
-module.exports = router;   // ✅ must be exactly this
+module.exports = router;

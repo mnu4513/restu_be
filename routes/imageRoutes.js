@@ -1,54 +1,39 @@
-const express = require('express');
-const router = express.Router();
+const router = require("express").Router();
+const multer = require("multer");
+const cloudinary = require("cloudinary").v2;
+const { protect, admin } = require("../middleware/authMiddleware");
+const { handle, fail } = require("../utils/http");
 
-require('dotenv').config();
-const cloud_name = process.env.CLOUD_NAME;
-const api_key = process.env.API_KEY;
-const api_secret = process.env.API_SECRET;
-
-const multer = require('multer');
-const upload = multer();
-
-// Configure Cloudinary
-const cloudinary = require('cloudinary').v2;
 cloudinary.config({
-    cloud_name: cloud_name,
-    api_key: api_key,
-    api_secret: api_secret
+  cloud_name: process.env.CLOUD_NAME,
+  api_key: process.env.API_KEY,
+  api_secret: process.env.API_SECRET,
 });
 
-
-// test APIs
-router.get('/', async function (req, res) {
-    try {
-        res.status(200).send({ status: true, message: 'Api working' });
-    } catch (error) {
-        res.status(500).send({ status: false, message: error.message });
-    };
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) =>
+    /^image\/(jpeg|png|webp|avif|gif)$/.test(file.mimetype)
+      ? cb(null, true)
+      : cb(Object.assign(new Error("Please upload a JPG, PNG, WebP, AVIF or GIF image"), { status: 400 })),
 });
 
+const uploadBuffer = (buffer) =>
+  new Promise((resolve, reject) => {
+    cloudinary.uploader
+      .upload_stream(
+        { resource_type: "image", folder: process.env.CLOUDINARY_FOLDER || "restu" },
+        (err, result) => (err ? reject(err) : resolve(result))
+      )
+      .end(buffer);
+  });
 
-// upload image 
-router.post('/upload/image', upload.single('image'), async function (req, res) {
-    try {
-
-        if (!req.file) {
-            return res.status(400).send({ status: false, message: 'Missing image in the request body' });
-        };
-
-        const result = await cloudinary.uploader.upload_stream({ resource_type: 'image' },
-            (error, result) => {
-                if (error) {
-                    res.status(500).send({ status: false, message: error.message });
-                } else {
-                    res.status(201).send({ status: true, data: result, message: 'Image uploaded successfully' });
-                }
-            }
-        ).end(req.file.buffer);
-
-    } catch (error) {
-        res.status(500).send({ status: false, message: error.message });
-    };
-});
+// POST /api/image/upload  (admin) -> { url }
+router.post(["/upload", "/upload/image"], protect, admin, upload.single("image"), handle(async (req, res) => {
+  if (!req.file) fail(400, "Please choose an image");
+  const result = await uploadBuffer(req.file.buffer);
+  res.status(201).json({ success: true, url: result.secure_url, publicId: result.public_id, width: result.width, height: result.height });
+}));
 
 module.exports = router;

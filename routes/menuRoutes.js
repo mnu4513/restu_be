@@ -1,35 +1,11 @@
-const express = require("express");
-const {
-  getMenu,
-  addMenuItem,
-  updateMenuItem,
-  deleteMenuItem,
-} = require("../controllers/menuController");
+const router = require("express").Router();
+const c = require("../controllers/menuController");
 const { protect, admin } = require("../middleware/authMiddleware");
 
-const router = express.Router();
-
-// Public route → fetch menu
-router.get("/", getMenu);
-
-// Admin only → add new item
-router.post("/", protect, admin, addMenuItem);
-
-// Admin only → update item
-router.put("/:id", protect, admin, updateMenuItem);
-
-
-// Admin only → delete item
-router.delete("/:id", protect, admin, deleteMenuItem);
-
-
-// Unknown API requests
-router.all('/*', (req, res) => {
-  try {
-    res.status(404).json({ status: false, message: "URL not found! ##########" });
-  } catch (err) {
-    res.status(500).json({ status:false, message: err.message });
-  }
-});
+router.get("/", c.getMenu);
+router.get("/:id", c.getMenuItem);
+router.post("/", protect, admin, c.addMenuItem);
+router.put("/:id", protect, admin, c.updateMenuItem);
+router.delete("/:id", protect, admin, c.deleteMenuItem);
 
 module.exports = router;

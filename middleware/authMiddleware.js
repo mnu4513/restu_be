@@ -1,36 +1,41 @@
 const jwt = require("jsonwebtoken");
-const User = require("../models/User.js");
+const User = require("../models/User");
+const { handle, fail } = require("../utils/http");
 
-exports.protect = async (req, res, next) => {
-  let token;
+const readToken = (req) => {
+  const header = req.headers.authorization || "";
+  return header.startsWith("Bearer ") ? header.slice(7) : null;
+};
 
-  if (req.headers.authorization && req.headers.authorization.startsWith("Bearer")) {
-    try {
-      token = req.headers.authorization.split(" ")[1];
-
-      // verify token
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      // attach user
-      req.user = await User.findById(decoded.id).select("-password");
-
-      if (!req.user) {
-        return res.status(401).json({ message: "User not found" });
-      }
-
-      return next();
-    } catch (err) {
-      return res.status(401).json({ message: "Not authorized, token failed" });
-    }
-  }
-
-  if (!token) {
-    return res.status(401).json({ message: "Not authorized, no token" });
+const userFromToken = async (token) => {
+  try {
+    const { id } = jwt.verify(token, process.env.JWT_SECRET);
+    return await User.findById(id);
+  } catch {
+    return null;
   }
 };
 
-exports.admin = (req, res, next) => {
-  if (req.user && req.user.role === "admin") {
-    return next();
+exports.userFromToken = userFromToken;
+
+exports.protect = handle(async (req, _res, next) => {
+  const token = readToken(req);
+  if (!token) fail(401, "Please sign in to continue");
+  const user = await userFromToken(token);
+  if (!user) fail(401, "Your session has expired. Please sign in again");
+  if (user.isActive === false) fail(403, "This account has been disabled");
+  req.user = user;
+  next();
+});
+
+const requireRole = (...roles) => (req, _res, next) => {
+  if (!req.user || !roles.includes(req.user.role)) {
+    return next(Object.assign(new Error("You don't have access to this"), { status: 403 }));
   }
-  return res.status(403).json({ message: "Not authorized as admin" });
+  next();
 };
+
+exports.requireRole = requireRole;
+exports.admin = requireRole("admin");
+exports.delivery = requireRole("delivery");
+exports.customer = requireRole("user");

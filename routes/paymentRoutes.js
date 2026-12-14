@@ -13,12 +13,15 @@ const requireRazorpay = (_req, _res, next) =>
 
 // POST /api/payment/create-order { items } - the amount is always worked out here
 router.post("/create-order", protect, customer, requireRazorpay, handle(async (req, res) => {
-  const { totalPrice } = await quoteItems(req.body.items);
+  const { totalPrice, pointsRedeemed } = await quoteItems(req.body.items, {
+    user: req.user,
+    usePoints: req.body.usePoints === true,
+  });
   const rp = await razorpay.orders.create({
     amount: toPaise(totalPrice),
     currency: "INR",
     receipt: `rcpt_${Date.now()}`,
-    notes: { userId: req.user._id.toString() },
+    notes: { userId: req.user._id.toString(), points: String(pointsRedeemed || 0) },
   });
   res.json({
     success: true,
@@ -49,20 +52,37 @@ router.post("/verify", protect, customer, requireRazorpay, handle(async (req, re
 
   const rp = await razorpay.orders.fetch(orderId);
   if (rp.notes?.userId !== req.user._id.toString()) fail(400, "This payment belongs to another account");
-  const { totalPrice } = await quoteItems(req.body.items);
-  if (rp.amount_paid < toPaise(totalPrice)) {
-    fail(409, "Prices changed while you were paying. Please contact us and we'll sort it out");
-  }
+  const points = Number(rp.notes?.points) || 0;
 
-  const order = await createOrder({
-    user: req.user,
-    items: req.body.items,
-    addressId: req.body.addressId,
-    note: req.body.note,
-    paymentMethod: "online",
-    paymentInfo: { orderId, paymentId, signature, status: "Paid" },
-  });
-  res.status(201).json({ success: true, order });
+  try {
+    const { totalPrice } = await quoteItems(req.body.items, { user: req.user, usePoints: points });
+    if (rp.amount_paid < toPaise(totalPrice)) fail(409, "Prices changed while you were paying");
+    const order = await createOrder({
+      user: req.user,
+      items: req.body.items,
+      addressId: req.body.addressId,
+      note: req.body.note,
+      paymentMethod: "online",
+      paymentInfo: { orderId, paymentId, signature, status: "Paid" },
+      usePoints: points,
+    });
+    res.status(201).json({ success: true, order });
+  } catch (err) {
+    // The customer has paid but no order was made: give the money back.
+    const saved = await Order.exists({ "paymentInfo.orderId": orderId }).catch(() => true);
+    if (!saved && rp.amount_paid > 0) {
+      try {
+        await razorpay.payments.refund(paymentId, { amount: rp.amount_paid, notes: { reason: "order not placed" } });
+        err.message = `${err.message}. Your payment has been refunded and should reach you in 5–7 working days.`;
+      } catch (refundErr) {
+        if (!/fully refunded/i.test(refundErr?.error?.description || "")) {
+          console.error(`💸 Could not refund ${paymentId}:`, refundErr?.error?.description || refundErr?.message || refundErr);
+          err.message = `${err.message}. Please contact us with payment id ${paymentId} for a refund.`;
+        }
+      }
+    }
+    throw err;
+  }
 }));
 
 module.exports = router;

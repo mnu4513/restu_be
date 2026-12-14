@@ -4,6 +4,7 @@ const bcrypt = require("bcryptjs");
 const User = require("../models/User");
 const { handle, fail } = require("../utils/http");
 const { sendEmail, emailEnabled } = require("../utils/email");
+const loyalty = require("../services/loyalty");
 const { otpEmail } = require("../utils/emailTemplates");
 const { APP_NAME } = require("../config/constants");
 
@@ -121,7 +122,11 @@ exports.register = handle(async (req, res) => {
   if (await User.exists({ number })) fail(409, "That mobile number is already registered");
 
   const user = await User.create({ name, email, number, password });
-  res.status(201).json(session(user));
+  const bonus = await loyalty.grantWelcome(user).catch((err) => {
+    console.error("Welcome bonus failed:", err.message);
+    return null;
+  });
+  res.status(201).json({ ...session(user), welcomeBonus: bonus ? { points: bonus.points, expiresAt: bonus.expiresAt } : null });
 });
 
 // POST /api/auth/login { email, password } - "email" may also be the phone number

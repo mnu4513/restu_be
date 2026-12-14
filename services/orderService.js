@@ -1,7 +1,9 @@
 const Menu = require("../models/Menu");
 const Order = require("../models/Order");
 const Address = require("../models/Address");
+const mongoose = require("mongoose");
 const { PRICING } = require("../config/constants");
+const loyalty = require("./loyalty");
 const { fail, isObjectId } = require("../utils/http");
 const { emitOrderUpdate } = require("../socket");
 const { sendEmailLater } = require("../utils/email");
@@ -10,15 +12,23 @@ const { generateInvoiceBuffer } = require("../utils/generateInvoice");
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
-const priceBreakdown = (subtotal) => {
+const priceBreakdown = (subtotal, pointsRedeemed = 0) => {
   const deliveryFee = subtotal >= PRICING.freeDeliveryAbove ? 0 : PRICING.deliveryFee;
   const tax = round2((subtotal * PRICING.taxPercent) / 100);
-  return { subtotal: round2(subtotal), deliveryFee, tax, totalPrice: round2(subtotal + deliveryFee + tax) };
+  return {
+    subtotal: round2(subtotal),
+    deliveryFee,
+    tax,
+    pointsRedeemed,
+    totalPrice: round2(subtotal + deliveryFee + tax - pointsRedeemed),
+  };
 };
 
 // Checks the cart against the live menu and prices it on the server.
 // Accepts [{ menuItem | _id, quantity }]. Repeated items are merged.
-async function quoteItems(rawItems) {
+// With a customer, `usePoints` spends points: true = as many as allowed,
+// a number = exactly that many (fails if no longer available).
+async function quoteItems(rawItems, { user, usePoints } = {}) {
   if (!Array.isArray(rawItems) || rawItems.length === 0) fail(400, "Your bag is empty");
   if (rawItems.length > 50) fail(400, "Too many different items in one order");
 
@@ -45,9 +55,26 @@ async function quoteItems(rawItems) {
     items.push({ menuItem: p._id, name: p.name, thumbnail: p.thumbnail, category: p.category, unitPrice, quantity });
   }
 
-  const totals = priceBreakdown(subtotal);
-  if (totals.subtotal < PRICING.minOrder) fail(400, `The minimum order is ₹${PRICING.minOrder}`);
-  return { items, ...totals };
+  subtotal = round2(subtotal);
+  if (subtotal < PRICING.minOrder) fail(400, `The minimum order is ₹${PRICING.minOrder}`);
+
+  const customer = user && user.role === "user";
+  const available = customer ? await loyalty.balance(user._id) : 0;
+  const maxRedeemable = loyalty.maxRedeemable(subtotal, available);
+  let pointsRedeemed = 0;
+  if (customer && usePoints === true) pointsRedeemed = maxRedeemable;
+  else if (customer && Number(usePoints) > 0) {
+    pointsRedeemed = Math.floor(Number(usePoints));
+    if (pointsRedeemed > maxRedeemable) fail(409, "Your points balance changed. Please review your order and try again");
+  }
+
+  const totals = priceBreakdown(subtotal, pointsRedeemed);
+  return {
+    items,
+    ...totals,
+    pointsToEarn: loyalty.pointsToEarn(items, subtotal, pointsRedeemed),
+    points: customer ? { balance: available, maxRedeemable } : null,
+  };
 }
 
 async function addressFor(userId, addressId) {
@@ -65,27 +92,40 @@ const POPULATE = [
 
 const loadOrder = (id) => Order.findById(id).populate(POPULATE);
 
-async function createOrder({ user, items, addressId, note, paymentMethod, paymentInfo }) {
-  const quote = await quoteItems(items);
+async function createOrder({ user, items, addressId, note, paymentMethod, paymentInfo, usePoints }) {
+  const { points, pointsToEarn, ...quote } = await quoteItems(items, { user, usePoints });
   const address = await addressFor(user._id, addressId);
 
-  const order = await Order.create({
-    user: user._id,
-    ...quote,
-    note: (note || "").toString().slice(0, 300),
-    paymentMethod,
-    paymentInfo,
-    history: [{ status: "Pending", by: "customer", note: paymentMethod === "cod" ? "Cash on delivery" : "Paid online" }],
-    deliveryAddress: {
-      label: address.label,
-      addressLine: address.addressLine,
-      landmark: address.landmark,
-      city: address.city,
-      state: address.state,
-      pincode: address.pincode,
-      location: address.location,
-    },
-  });
+  // Spend the points first so the balance can't be used twice, and give them
+  // back if the order can't be saved.
+  const _id = new mongoose.Types.ObjectId();
+  if (quote.pointsRedeemed) await loyalty.redeem(user._id, quote.pointsRedeemed, _id);
+
+  let order;
+  try {
+    order = await Order.create({
+      _id,
+      user: user._id,
+      ...quote,
+      pointsEarned: pointsToEarn,
+      note: (note || "").toString().slice(0, 300),
+      paymentMethod,
+      paymentInfo,
+      history: [{ status: "Pending", by: "customer", note: paymentMethod === "cod" ? "Cash on delivery" : "Paid online" }],
+      deliveryAddress: {
+        label: address.label,
+        addressLine: address.addressLine,
+        landmark: address.landmark,
+        city: address.city,
+        state: address.state,
+        pincode: address.pincode,
+        location: address.location,
+      },
+    });
+  } catch (err) {
+    if (quote.pointsRedeemed) await loyalty.restoreForOrder({ _id }).catch(() => {});
+    throw err;
+  }
 
   address.lastUsed = new Date();
   await address.save();

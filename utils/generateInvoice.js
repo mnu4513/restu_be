@@ -72,7 +72,8 @@ exports.generateInvoiceBuffer = (order) =>
     if (order.subtotal != null) {
       line("Subtotal", money(order.subtotal));
       line("Delivery", order.deliveryFee ? money(order.deliveryFee) : "Free");
-      line("Taxes", money(order.tax));
+      if (order.tax) line("Taxes", money(order.tax));
+      if (order.pointsRedeemed) line("Loyalty points used", `- ${money(order.pointsRedeemed)}`);
     }
     line("Total", money(order.totalPrice), true);
 

@@ -1,6 +1,7 @@
 const Order = require("../models/Order");
 const { handle, fail, isObjectId } = require("../utils/http");
 const { loadOrder, POPULATE, notifyStatusChange } = require("../services/orderService");
+const loyalty = require("../services/loyalty");
 const { emitOrderUpdate } = require("../socket");
 
 const ACTIVE = ["Assigned", "Accepted", "Picked Up", "Out for Delivery"];
@@ -14,6 +15,7 @@ const ownOrder = async (req) => {
 
 const saveAndBroadcast = async (order, res, message, { notifyCustomer = false } = {}) => {
   await order.save();
+  if (order.status === "Delivered") await loyalty.creditForOrder(order);
   const full = await loadOrder(order._id);
   emitOrderUpdate(full);
   if (notifyCustomer) notifyStatusChange(full);

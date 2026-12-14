@@ -28,6 +28,14 @@ exports.protect = handle(async (req, _res, next) => {
   next();
 });
 
+// Like protect, but lets signed-out visitors through (req.user stays unset).
+exports.optionalAuth = handle(async (req, _res, next) => {
+  const token = readToken(req);
+  const user = token ? await userFromToken(token) : null;
+  if (user && user.isActive !== false) req.user = user;
+  next();
+});
+
 const requireRole = (...roles) => (req, _res, next) => {
   if (!req.user || !roles.includes(req.user.role)) {
     return next(Object.assign(new Error("You don't have access to this"), { status: 403 }));

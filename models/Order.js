@@ -33,6 +33,10 @@ const orderSchema = new mongoose.Schema(
     subtotal: Number,
     deliveryFee: { type: Number, default: 0 },
     tax: { type: Number, default: 0 },
+    // Loyalty points spent on this order (1 point = ₹1), already taken off totalPrice.
+    pointsRedeemed: { type: Number, default: 0 },
+    // Points this order earns; credited when it is delivered.
+    pointsEarned: { type: Number, default: 0 },
     totalPrice: Number,
     note: { type: String, trim: true, maxlength: 300, default: "" },
 

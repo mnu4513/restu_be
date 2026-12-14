@@ -4,11 +4,12 @@ const { CANCEL_WINDOW_MINUTES } = require("../config/constants");
 const { createOrder, quoteItems, loadOrder, POPULATE, notifyStatusChange } = require("../services/orderService");
 const { emitOrderUpdate } = require("../socket");
 const { refundIfPaid } = require("../services/payments");
+const loyalty = require("../services/loyalty");
 const { generateInvoiceBuffer } = require("../utils/generateInvoice");
 
-// POST /api/order/quote { items } -> server-side prices for the bag
+// POST /api/order/quote { items, usePoints } -> server-side prices for the bag
 exports.quote = handle(async (req, res) => {
-  const { items, ...totals } = await quoteItems(req.body.items);
+  const { items, ...totals } = await quoteItems(req.body.items, { user: req.user, usePoints: req.body.usePoints });
   res.json({ success: true, items, ...totals });
 });
 
@@ -21,6 +22,7 @@ exports.placeCodOrder = handle(async (req, res) => {
     note: req.body.note,
     paymentMethod: "cod",
     paymentInfo: { status: "Pending" },
+    usePoints: req.body.usePoints === true,
   });
   res.status(201).json({ success: true, order });
 });
@@ -53,6 +55,7 @@ exports.cancelOrder = handle(async (req, res) => {
   order.history.push({ status: "Cancelled", by: "customer", note: req.body.reason || "Cancelled by customer" });
   await refundIfPaid(order, "customer");
   await order.save();
+  await loyalty.restoreForOrder(order);
   const full = await loadOrder(order._id);
   emitOrderUpdate(full);
   notifyStatusChange(full);

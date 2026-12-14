@@ -24,9 +24,15 @@ Set `EMAIL_DISABLED=true` in development to log emails instead of sending them; 
 | `POST /api/payment/create-order` → `POST /api/payment/verify` | Razorpay; the amount is always priced on the server |
 | `/api/admin/stats`, `/orders`, `/orders/:id/status`, `/orders/:id/assign-delivery`, `/users` | admin |
 | `/api/delivery/dashboard`, `/orders`, `/orders/:id/accept`, `reject`, `status` | riders |
+| `GET /api/rewards` | the customer's points balance, next expiry and history |
+| `GET/POST /api/admin/users/:id/points` | admin view / adjust a customer's points |
 
 Order status moves Pending → Accepted → Preparing → Out for Delivery → Delivered (or Cancelled); invalid jumps are refused.
 Socket.IO connections authenticate with the JWT (`auth: { token }`) and receive `orderCreated`, `orderUpdated` and `orderRemoved`.
+
+## Loyalty points
+
+1 point = ₹1. Orders whose items total ₹299+ earn 5% of the food and 3% of the store value, credited on delivery and valid 15 days. New accounts get 30 points valid 7 days. Points can pay up to 50% of the items; points spent on a cancelled order are returned. Every rule is an env setting (`POINTS_*`, see `.env.example`). Points live in a ledger (`models/Points.js`, logic in `services/loyalty.js`); spending is atomic, so a balance can't be used twice.
 
 ## Notes on existing data
 

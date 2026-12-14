@@ -6,6 +6,7 @@ const { ORDER_STATUSES, ORDER_TRANSITIONS } = require("../config/constants");
 const { loadOrder, POPULATE, notifyStatusChange } = require("../services/orderService");
 const { emitOrderUpdate, emitOrderRemoved } = require("../socket");
 const { refundIfPaid } = require("../services/payments");
+const loyalty = require("../services/loyalty");
 
 const startOfDay = (d = new Date()) => {
   const x = new Date(d);
@@ -107,10 +108,31 @@ exports.getUsers = handle(async (req, res) => {
     { $group: { _id: "$user", orders: { $sum: 1 }, spent: { $sum: { $cond: [{ $eq: ["$status", "Cancelled"] }, 0, "$totalPrice"] } } } },
   ]);
   const byId = new Map(counts.map((c) => [c._id.toString(), c]));
+  const points = await loyalty.balances(users.map((u) => u._id));
   res.json({
     success: true,
-    users: users.map((u) => ({ ...u.toPublic(), orders: byId.get(u._id.toString())?.orders || 0, spent: byId.get(u._id.toString())?.spent || 0 })),
+    users: users.map((u) => {
+      const id = u._id.toString();
+      return { ...u.toPublic(), orders: byId.get(id)?.orders || 0, spent: byId.get(id)?.spent || 0, points: points.get(id) || 0 };
+    }),
   });
+});
+
+// GET /api/admin/users/:id/points -> the customer's rewards summary
+exports.getUserPoints = handle(async (req, res) => {
+  if (!isObjectId(req.params.id) || !(await User.exists({ _id: req.params.id }))) fail(404, "User not found");
+  res.json({ success: true, ...(await loyalty.summary(req.params.id)) });
+});
+
+// POST /api/admin/users/:id/points { points, note } - positive adds, negative removes
+exports.adjustUserPoints = handle(async (req, res) => {
+  if (!isObjectId(req.params.id)) fail(404, "User not found");
+  const user = await User.findById(req.params.id);
+  if (!user) fail(404, "User not found");
+  if (user.role !== "user") fail(400, "Only customers collect points");
+  const note = String(req.body.note || "").trim().slice(0, 120) || (Number(req.body.points) > 0 ? "Bonus from the restaurant" : "Correction by the restaurant");
+  await loyalty.adjust(user._id, req.body.points, note, req.user._id);
+  res.json({ success: true, ...(await loyalty.summary(user._id)) });
 });
 
 // PUT /api/admin/users/:id { role?, isActive? }
@@ -179,6 +201,8 @@ exports.updateStatus = handle(async (req, res) => {
   if (status === "Cancelled") await refundIfPaid(order, "admin");
   const rider = order.deliveryPerson?._id;
   await order.save();
+  if (status === "Cancelled") await loyalty.restoreForOrder(order);
+  if (status === "Delivered") await loyalty.creditForOrder(order);
 
   const full = await loadOrder(order._id);
   emitOrderUpdate(full);

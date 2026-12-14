@@ -1,4 +1,4 @@
-const { APP_NAME } = require("../config/constants");
+const { APP_NAME, LOYALTY } = require("../config/constants");
 
 // Links in emails point at the storefront: SITE_URL, else the first CLIENT_URL entry.
 const SITE = (
@@ -44,7 +44,8 @@ const itemsTable = (order) => `
     .join("")}
   ${order.subtotal != null ? `<tr><td style="padding:8px 0;color:#9a8f80">Subtotal</td><td style="text-align:right;color:#9a8f80">${money(order.subtotal)}</td></tr>
   <tr><td style="padding:4px 0;color:#9a8f80">Delivery</td><td style="text-align:right;color:#9a8f80">${order.deliveryFee ? money(order.deliveryFee) : "Free"}</td></tr>
-  <tr><td style="padding:4px 0;color:#9a8f80">Taxes</td><td style="text-align:right;color:#9a8f80">${money(order.tax)}</td></tr>` : ""}
+  ${order.tax ? `<tr><td style="padding:4px 0;color:#9a8f80">Taxes</td><td style="text-align:right;color:#9a8f80">${money(order.tax)}</td></tr>` : ""}
+  ${order.pointsRedeemed ? `<tr><td style="padding:4px 0;color:#2f5d46">Loyalty points used</td><td style="text-align:right;color:#2f5d46">−${money(order.pointsRedeemed)}</td></tr>` : ""}` : ""}
   <tr><td style="padding:12px 0;font-weight:bold;color:#1f1b16">Total</td><td style="padding:12px 0;text-align:right;font-weight:bold;color:#1f1b16">${money(order.totalPrice)}</td></tr>
 </table>`;
 
@@ -66,6 +67,7 @@ exports.customerOrderPlaced = (order) =>
     `Thank you, ${esc(order.user?.name?.split(" ")[0])}.`,
     `<p>We've received order <b>#${shortId(order)}</b> and the kitchen will confirm it shortly.
      Payment: <b>${order.paymentMethod === "cod" ? "Cash on delivery" : "Paid online"}</b>. Your invoice is attached.</p>
+     ${order.pointsEarned ? `<p style="background:#eef4ef;color:#2f5d46;padding:10px 12px">You'll earn <b>${order.pointsEarned} loyalty points</b> (worth ${money(order.pointsEarned)}) when this order is delivered.</p>` : ""}
      ${itemsTable(order)}
      <p style="margin:0 0 4px;font-weight:bold;color:#1f1b16">Delivering to</p>${addressBlock(order.deliveryAddress)}
      ${button(orderLink(order), "TRACK YOUR ORDER")}`
@@ -98,6 +100,7 @@ exports.customerStatusChanged = (order) => {
       `<p>Order <b>#${shortId(order)}</b> was delivered${order.deliveryPerson?.name ? ` by ${esc(order.deliveryPerson.name)}` : ""}.
        ${order.paymentMethod === "cod" ? "Thank you for paying on delivery." : ""} Your final invoice is attached.</p>
        ${itemsTable(order)}
+       ${order.pointsEarned ? `<p style="background:#eef4ef;color:#2f5d46;padding:10px 12px"><b>${order.pointsEarned} loyalty points</b> (worth ${money(order.pointsEarned)}) have been added to your account. Use them on your next order within ${LOYALTY.earnValidDays} days.</p>` : ""}
        <p>We'd love to cook for you again.</p>
        ${button(`${SITE}/food`, "ORDER AGAIN")}`
     );
@@ -107,6 +110,7 @@ exports.customerStatusChanged = (order) => {
     `Your order was cancelled.`,
     `<p>Order <b>#${shortId(order)}</b> has been cancelled${by === "customer" ? " as you asked" : by === "admin" ? " by the kitchen. We're sorry we couldn't serve you this time" : ""}.</p>
      <p>${refundCopy(order)}</p>
+     ${order.pointsRedeemed ? `<p>The ${order.pointsRedeemed} loyalty points you used are back in your account.</p>` : ""}
      ${itemsTable(order)}
      ${button(orderLink(order), "VIEW ORDER")}`
   );

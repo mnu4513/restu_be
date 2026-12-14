@@ -1,8 +1,8 @@
 const router = require("express").Router();
 const c = require("../controllers/orderController");
-const { protect, customer } = require("../middleware/authMiddleware");
+const { protect, optionalAuth, customer } = require("../middleware/authMiddleware");
 
-router.post("/quote", c.quote);
+router.post("/quote", optionalAuth, c.quote);
 router.post("/", protect, customer, c.placeCodOrder);
 router.get("/my", protect, c.getMyOrders);
 router.get("/:id", protect, c.getMyOrder);

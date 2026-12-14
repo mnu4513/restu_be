@@ -70,10 +70,25 @@ const PAYMENT_METHODS = ["cod", "online"];
 
 const PRICING = {
   deliveryFee: num(process.env.DELIVERY_FEE, 40),
-  freeDeliveryAbove: num(process.env.FREE_DELIVERY_ABOVE, 499),
+  // Delivery is free when the items total at least this much.
+  freeDeliveryAbove: num(process.env.FREE_DELIVERY_ABOVE, 299),
   minOrder: num(process.env.MIN_ORDER, 99),
-  // Packaging/handling, as a percentage of the item subtotal.
-  taxPercent: num(process.env.TAX_PERCENT, 5),
+  // Packaging/handling, as a percentage of the item subtotal. 0 = no tax line.
+  taxPercent: num(process.env.TAX_PERCENT, 0),
+};
+
+// Loyalty points: 1 point = ₹1.
+const LOYALTY = {
+  // Orders whose items total at least this much earn points.
+  earnAbove: num(process.env.POINTS_EARN_ABOVE, 299),
+  earnPercent: { food: num(process.env.POINTS_FOOD_PERCENT, 5), store: num(process.env.POINTS_STORE_PERCENT, 3) },
+  earnValidDays: num(process.env.POINTS_VALID_DAYS, 15),
+  welcomeBonus: num(process.env.POINTS_WELCOME_BONUS, 30),
+  welcomeValidDays: num(process.env.POINTS_WELCOME_VALID_DAYS, 7),
+  // Points can pay for at most this share of the items total.
+  maxRedeemPercent: num(process.env.POINTS_MAX_REDEEM_PERCENT, 50),
+  // Points given back after a cancelled order stay valid at least this long.
+  restoreMinDays: 3,
 };
 
 const CANCEL_WINDOW_MINUTES = num(process.env.CANCEL_WINDOW_MINUTES, 2);
@@ -86,6 +101,7 @@ module.exports = {
   DELIVERY_STATUSES,
   PAYMENT_METHODS,
   PRICING,
+  LOYALTY,
   CANCEL_WINDOW_MINUTES,
   subCategoriesOf: (category) => Object.keys(CATEGORIES[category]?.subCategories || {}),
 };

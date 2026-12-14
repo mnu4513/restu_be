@@ -1,6 +1,7 @@
 // Fills an empty database with sample menu items and test accounts.
 //   npm run seed              (local databases only)
 //   npm run seed -- --force   (any database; still never overwrites existing data)
+//   npm run seed -- --add-missing   (also add catalogue items whose name isn't on the menu yet)
 require("dotenv").config();
 const mongoose = require("mongoose");
 const User = require("../models/User");
@@ -134,7 +135,14 @@ const menu = [
     console.log(`+ ${u.role.padEnd(8)} ${u.email} / ${u.password}`);
   }
   if (await Menu.estimatedDocumentCount()) {
-    console.log("· Menu already has items, left as is");
+    if (!process.argv.includes("--add-missing")) {
+      console.log("· Menu already has items, left as is (pass --add-missing to add the rest of the catalogue)");
+    } else {
+      const have = new Set((await Menu.find({}, "name").lean()).map((m) => m.name.trim().toLowerCase()));
+      const missing = menu.filter((m) => !have.has(m.name.toLowerCase()));
+      for (const m of missing) await Menu.create(m);
+      console.log(`+ ${missing.length} menu items added, ${menu.length - missing.length} already there`);
+    }
   } else {
     for (const m of menu) await Menu.create(m);
     console.log(`+ ${menu.length} menu items`);

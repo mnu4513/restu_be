@@ -64,7 +64,9 @@ const orderSchema = new mongoose.Schema(
       paymentId: String,
       signature: String,
       // "Paid" for online orders; "Pending" for cash on delivery until delivered.
-      status: String,
+      status: String, // Paid | Pending | Refunded | Refund failed
+      refundId: String,
+      refundedAt: Date,
     },
   },
   { timestamps: true }

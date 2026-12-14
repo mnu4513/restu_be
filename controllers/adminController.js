@@ -5,6 +5,7 @@ const { handle, fail, isObjectId, escapeRegex } = require("../utils/http");
 const { ORDER_STATUSES, ORDER_TRANSITIONS } = require("../config/constants");
 const { loadOrder, POPULATE, notifyStatusChange } = require("../services/orderService");
 const { emitOrderUpdate, emitOrderRemoved } = require("../socket");
+const { refundIfPaid } = require("../services/payments");
 
 const startOfDay = (d = new Date()) => {
   const x = new Date(d);
@@ -175,6 +176,7 @@ exports.updateStatus = handle(async (req, res) => {
     if (order.deliveryPerson) order.deliveryStatus = "Delivered";
     if (order.paymentMethod === "cod") order.paymentInfo = { ...order.paymentInfo, status: "Paid" };
   }
+  if (status === "Cancelled") await refundIfPaid(order, "admin");
   const rider = order.deliveryPerson?._id;
   await order.save();
 

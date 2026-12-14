@@ -1,21 +1,15 @@
 const router = require("express").Router();
 const crypto = require("crypto");
-const Razorpay = require("razorpay");
 const Order = require("../models/Order");
 const { protect, customer } = require("../middleware/authMiddleware");
 const { handle, fail } = require("../utils/http");
 const { quoteItems, createOrder, loadOrder } = require("../services/orderService");
 const { APP_NAME } = require("../config/constants");
 
-const razorpay =
-  process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET
-    ? new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET })
-    : null;
+const { razorpay, toPaise } = require("../services/payments");
 
 const requireRazorpay = (_req, _res, next) =>
   razorpay ? next() : next(Object.assign(new Error("Online payment isn't set up"), { status: 503 }));
-
-const toPaise = (rupees) => Math.round(rupees * 100);
 
 // POST /api/payment/create-order { items } - the amount is always worked out here
 router.post("/create-order", protect, customer, requireRazorpay, handle(async (req, res) => {

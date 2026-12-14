@@ -3,6 +3,7 @@ const { handle, fail, isObjectId } = require("../utils/http");
 const { CANCEL_WINDOW_MINUTES } = require("../config/constants");
 const { createOrder, quoteItems, loadOrder, POPULATE, notifyStatusChange } = require("../services/orderService");
 const { emitOrderUpdate } = require("../socket");
+const { refundIfPaid } = require("../services/payments");
 const { generateInvoiceBuffer } = require("../utils/generateInvoice");
 
 // POST /api/order/quote { items } -> server-side prices for the bag
@@ -50,6 +51,7 @@ exports.cancelOrder = handle(async (req, res) => {
   }
   order.status = "Cancelled";
   order.history.push({ status: "Cancelled", by: "customer", note: req.body.reason || "Cancelled by customer" });
+  await refundIfPaid(order, "customer");
   await order.save();
   const full = await loadOrder(order._id);
   emitOrderUpdate(full);

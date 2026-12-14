@@ -40,6 +40,7 @@ exports.generateInvoiceBuffer = (order) =>
     doc.font("Helvetica").fontSize(10).fillColor(ink)
       .text(order.paymentMethod === "cod" ? "Cash on delivery" : "Paid online", 350, 142)
       .fillColor(muted)
+      .text(`Status: ${order.paymentInfo?.status || (order.paymentMethod === "cod" ? "Pending" : "Paid")}`)
       .text(order.paymentInfo?.paymentId || "");
 
     let y = 230;

@@ -1,6 +1,12 @@
 const { APP_NAME } = require("../config/constants");
 
-const SITE = process.env.CLIENT_URL || "https://restu.sbs";
+// Links in emails point at the storefront: SITE_URL, else the first CLIENT_URL entry.
+const SITE = (
+  process.env.SITE_URL ||
+  (process.env.CLIENT_URL || "").split(",").map((s) => s.trim()).find((s) => /^https?:\/\//.test(s)) ||
+  "https://www.restu.sbs"
+).replace(/\/+$/, "");
+const orderLink = (order) => `${SITE}/orders/${order._id}`;
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const money = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -51,17 +57,18 @@ const button = (href, label) =>
 exports.subjects = {
   placed: (o) => `Your ${APP_NAME} order #${shortId(o)} is confirmed`,
   adminNew: (o) => `New order #${shortId(o)} · ${money(o.totalPrice)}`,
-  status: (o) => `Order #${shortId(o)}: ${o.status}`,
+  status: (o) =>
+    o.status === "Delivered" ? `Your ${APP_NAME} order #${shortId(o)} has been delivered` : `Your ${APP_NAME} order #${shortId(o)} was cancelled`,
 };
 
 exports.customerOrderPlaced = (order) =>
   layout(
     `Thank you, ${esc(order.user?.name?.split(" ")[0])}.`,
     `<p>We've received order <b>#${shortId(order)}</b> and the kitchen will confirm it shortly.
-     Payment: <b>${order.paymentMethod === "cod" ? "Cash on delivery" : "Paid online"}</b>.</p>
+     Payment: <b>${order.paymentMethod === "cod" ? "Cash on delivery" : "Paid online"}</b>. Your invoice is attached.</p>
      ${itemsTable(order)}
      <p style="margin:0 0 4px;font-weight:bold;color:#1f1b16">Delivering to</p>${addressBlock(order.deliveryAddress)}
-     ${button(`${SITE}/orders`, "TRACK YOUR ORDER")}`
+     ${button(orderLink(order), "TRACK YOUR ORDER")}`
   );
 
 exports.adminNewOrder = (order) =>
@@ -74,20 +81,36 @@ exports.adminNewOrder = (order) =>
      ${button(`${SITE}/admin/orders`, "OPEN ORDERS")}`
   );
 
-const STATUS_COPY = {
-  Accepted: "The kitchen has accepted your order.",
-  Preparing: "Your order is being prepared.",
-  "Out for Delivery": "Your order is on its way.",
-  Delivered: "Your order has been delivered. Enjoy!",
-  Cancelled: "Your order has been cancelled. If you paid online, the refund will reach you in 5–7 working days.",
+
+const refundCopy = (order) => {
+  const status = order.paymentInfo?.status;
+  if (order.paymentMethod === "cod") return "As it was cash on delivery, nothing was charged.";
+  if (status === "Refunded") return `We've refunded <b>${money(order.totalPrice)}</b> to your original payment method. It usually reaches your account in 5–7 working days.`;
+  return `You paid online, so our team will refund <b>${money(order.totalPrice)}</b> to your original payment method shortly.`;
 };
 
-exports.customerStatusChanged = (order) =>
-  layout(
-    `Order #${shortId(order)}: ${esc(order.status)}`,
-    `<p>${STATUS_COPY[order.status] || `Your order status is now ${esc(order.status)}.`}</p>
-     ${itemsTable(order)}${button(`${SITE}/orders`, "VIEW ORDER")}`
+// Sent only for the two closing statuses; the order page shows the rest live.
+exports.customerStatusChanged = (order) => {
+  const first = esc(order.user?.name?.split(" ")[0] || "there");
+  if (order.status === "Delivered") {
+    return layout(
+      `Enjoy your meal, ${first}.`,
+      `<p>Order <b>#${shortId(order)}</b> was delivered${order.deliveryPerson?.name ? ` by ${esc(order.deliveryPerson.name)}` : ""}.
+       ${order.paymentMethod === "cod" ? "Thank you for paying on delivery." : ""} Your final invoice is attached.</p>
+       ${itemsTable(order)}
+       <p>We'd love to cook for you again.</p>
+       ${button(`${SITE}/food`, "ORDER AGAIN")}`
+    );
+  }
+  const by = [...(order.history || [])].reverse().find((h) => h.status === "Cancelled" && h.by !== "system")?.by;
+  return layout(
+    `Your order was cancelled.`,
+    `<p>Order <b>#${shortId(order)}</b> has been cancelled${by === "customer" ? " as you asked" : by === "admin" ? " by the kitchen. We're sorry we couldn't serve you this time" : ""}.</p>
+     <p>${refundCopy(order)}</p>
+     ${itemsTable(order)}
+     ${button(orderLink(order), "VIEW ORDER")}`
   );
+};
 
 exports.otpEmail = (name, otp) =>
   layout(

@@ -96,17 +96,21 @@ async function createOrder({ user, items, addressId, note, paymentMethod, paymen
   return full;
 }
 
+const invoiceAttachment = async (order) => {
+  const pdf = await generateInvoiceBuffer(order).catch(() => null);
+  return pdf ? [{ filename: `invoice-${order._id.toString().slice(-6).toUpperCase()}.pdf`, content: pdf }] : [];
+};
+
+// Customer gets the confirmation with the invoice; the admin gets a heads-up.
 function notifyOrderPlaced(order) {
-  generateInvoiceBuffer(order)
-    .catch(() => null)
-    .then((pdf) => {
-      sendEmailLater({
-        to: order.user.email,
-        subject: templates.subjects.placed(order),
-        html: templates.customerOrderPlaced(order),
-        attachments: pdf ? [{ filename: `invoice-${order._id.toString().slice(-6)}.pdf`, content: pdf }] : [],
-      });
-    });
+  invoiceAttachment(order).then((attachments) =>
+    sendEmailLater({
+      to: order.user?.email,
+      subject: templates.subjects.placed(order),
+      html: templates.customerOrderPlaced(order),
+      attachments,
+    })
+  ).catch((err) => console.error("✉️  Order confirmation failed:", err.message));
   sendEmailLater({
     to: process.env.ADMIN_EMAIL,
     subject: templates.subjects.adminNew(order),
@@ -114,12 +118,22 @@ function notifyOrderPlaced(order) {
   });
 }
 
+// Only the closing statuses are emailed; the order page shows the others live.
+// Delivered carries the final invoice (now marked paid for cash orders).
+const EMAILED_STATUSES = ["Delivered", "Cancelled"];
+
 function notifyStatusChange(order) {
-  sendEmailLater({
-    to: order.user?.email,
-    subject: templates.subjects.status(order),
-    html: templates.customerStatusChanged(order),
-  });
+  if (!EMAILED_STATUSES.includes(order.status) || !order.user?.email) return;
+  (order.status === "Delivered" ? invoiceAttachment(order) : Promise.resolve([]))
+    .then((attachments) =>
+      sendEmailLater({
+        to: order.user.email,
+        subject: templates.subjects.status(order),
+        html: templates.customerStatusChanged(order),
+        attachments,
+      })
+    )
+    .catch((err) => console.error("✉️  Status email failed:", err.message));
 }
 
-module.exports = { quoteItems, priceBreakdown, createOrder, loadOrder, POPULATE, notifyStatusChange };
+module.exports = { quoteItems, priceBreakdown, createOrder, loadOrder, POPULATE, notifyOrderPlaced, notifyStatusChange };

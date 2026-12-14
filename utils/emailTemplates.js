@@ -1,376 +1,98 @@
-exports.baseEmailTemplate = (content) => `
-<div style="
-  margin:0;
-  padding:40px 12px;
-  background:#0b1220;
-  background-image:
-    radial-gradient(circle at top left, rgba(249,115,22,0.25), transparent 30%),
-    radial-gradient(circle at bottom right, rgba(16,185,129,0.18), transparent 35%);
-  font-family:Arial, sans-serif;
-">
+const { APP_NAME } = require("../config/constants");
 
-  <div style="
-    max-width:680px;
-    margin:auto;
-    background:#ffffff;
-    border-radius:28px;
-    overflow:hidden;
-    box-shadow:0 25px 80px rgba(0,0,0,0.35);
-  ">
+const SITE = process.env.CLIENT_URL || "https://restu.sbs";
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const money = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+const shortId = (order) => order._id.toString().slice(-6).toUpperCase();
 
-    <!-- HEADER -->
-    <div style="
-      padding:45px 30px;
-      text-align:center;
-      background:linear-gradient(135deg,#f97316,#10b981);
-      color:#fff;
-    ">
-      <h1 style="
-        margin:0;
-        font-size:32px;
-        font-weight:800;
-        letter-spacing:-0.5px;
-      ">
-        ${process.env.APP_NAME}
-      </h1>
+const itemName = (i) => i.name || i.menuItem?.name || "Item";
+const itemPrice = (i) => i.unitPrice ?? i.menuItem?.finalPrice ?? 0;
 
-      <p style="
-        margin-top:10px;
-        font-size:14px;
-        opacity:0.9;
-      ">
-        Fresh Food • Fast Delivery • Premium Taste
-      </p>
+const layout = (title, body) => `
+<div style="margin:0;padding:32px 12px;background:#f4efe6;font-family:Georgia,'Times New Roman',serif;color:#1f1b16">
+  <div style="max-width:600px;margin:auto;background:#fffdf9;border:1px solid #e7dccb">
+    <div style="padding:28px 32px;border-bottom:1px solid #e7dccb;text-align:center">
+      <div style="font-size:26px;letter-spacing:6px;text-transform:uppercase">${esc(APP_NAME)}</div>
+      <div style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#9a7b4f;margin-top:6px;text-transform:uppercase">Kitchen &amp; Pantry</div>
     </div>
-
-    ${content}
-
-    <!-- FOOTER -->
-    <div style="
-      padding:22px;
-      text-align:center;
-      background:#f8fafc;
-      color:#64748b;
-      font-size:12px;
-      border-top:1px solid #e2e8f0;
-    ">
-      <p style="margin:0 0 8px;">
-        Made with ❤️ by ${process.env.APP_NAME}
-      </p>
-
-      <a href="https://restufe.vercel.app" style="
-        color:#f97316;
-        text-decoration:none;
-        font-weight:600;
-      ">
-        Visit Website
-      </a>
-
-      <p style="margin-top:10px;">
-        © ${new Date().getFullYear()} ${process.env.APP_NAME}
-      </p>
+    <div style="padding:32px">
+      <h1 style="font-weight:normal;font-size:24px;margin:0 0 16px">${title}</h1>
+      <div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#4a4238">${body}</div>
     </div>
-
+    <div style="padding:18px;text-align:center;font-family:Arial,sans-serif;font-size:12px;color:#9a8f80;border-top:1px solid #e7dccb">
+      <a href="${SITE}" style="color:#9a7b4f;text-decoration:none">${esc(APP_NAME)}</a> · This is an automated message
+    </div>
   </div>
-</div>
-`;
+</div>`;
 
-/* ===================== ITEM ROW ===================== */
-const itemRow = (item) => `
-<tr>
-  <td colspan="4" style="
-    background:#fff;
-    border:1px solid #e2e8f0;
-    border-radius:18px;
-    padding:14px;
-  ">
-    <table width="100%">
-      <tr>
+const itemsTable = (order) => `
+<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:16px 0">
+  ${order.items
+    .map(
+      (i) => `<tr>
+    <td style="padding:10px 0;border-bottom:1px solid #eee5d8">${esc(itemName(i))} <span style="color:#9a8f80">× ${i.quantity}</span></td>
+    <td style="padding:10px 0;border-bottom:1px solid #eee5d8;text-align:right">${money(itemPrice(i) * i.quantity)}</td>
+  </tr>`
+    )
+    .join("")}
+  ${order.subtotal != null ? `<tr><td style="padding:8px 0;color:#9a8f80">Subtotal</td><td style="text-align:right;color:#9a8f80">${money(order.subtotal)}</td></tr>
+  <tr><td style="padding:4px 0;color:#9a8f80">Delivery</td><td style="text-align:right;color:#9a8f80">${order.deliveryFee ? money(order.deliveryFee) : "Free"}</td></tr>
+  <tr><td style="padding:4px 0;color:#9a8f80">Taxes</td><td style="text-align:right;color:#9a8f80">${money(order.tax)}</td></tr>` : ""}
+  <tr><td style="padding:12px 0;font-weight:bold;color:#1f1b16">Total</td><td style="padding:12px 0;text-align:right;font-weight:bold;color:#1f1b16">${money(order.totalPrice)}</td></tr>
+</table>`;
 
-        <td width="80">
-          <img src="${item.image}" width="64" height="64" style="
-            border-radius:14px;
-            object-fit:cover;
-          "/>
-        </td>
+const addressBlock = (a = {}) =>
+  `<p style="margin:0;color:#6b6155">${esc(a.addressLine)}${a.landmark ? `, ${esc(a.landmark)}` : ""}<br>${esc(a.city)}, ${esc(a.state)} ${esc(a.pincode)}</p>`;
 
-        <td>
-          <p style="margin:0;font-size:15px;font-weight:700;color:#0f172a;">
-            ${item.name}
-          </p>
-          <p style="margin:4px 0 0;font-size:12px;color:#64748b;">
-            Qty: ${item.qty}
-          </p>
-        </td>
+const button = (href, label) =>
+  `<p style="margin:24px 0 0"><a href="${href}" style="display:inline-block;background:#1f1b16;color:#fffdf9;padding:12px 22px;text-decoration:none;letter-spacing:1px;font-size:13px">${label}</a></p>`;
 
-        <td align="right">
-          <p style="margin:0;font-size:16px;font-weight:700;color:#10b981;">
-            ₹${item.price}
-          </p>
-        </td>
+exports.subjects = {
+  placed: (o) => `Your ${APP_NAME} order #${shortId(o)} is confirmed`,
+  adminNew: (o) => `New order #${shortId(o)} · ${money(o.totalPrice)}`,
+  status: (o) => `Order #${shortId(o)}: ${o.status}`,
+};
 
-      </tr>
-    </table>
-  </td>
-</tr>
-`;
+exports.customerOrderPlaced = (order) =>
+  layout(
+    `Thank you, ${esc(order.user?.name?.split(" ")[0])}.`,
+    `<p>We've received order <b>#${shortId(order)}</b> and the kitchen will confirm it shortly.
+     Payment: <b>${order.paymentMethod === "cod" ? "Cash on delivery" : "Paid online"}</b>.</p>
+     ${itemsTable(order)}
+     <p style="margin:0 0 4px;font-weight:bold;color:#1f1b16">Delivering to</p>${addressBlock(order.deliveryAddress)}
+     ${button(`${SITE}/orders`, "TRACK YOUR ORDER")}`
+  );
 
-/* ===================== USER ORDER EMAIL ===================== */
-exports.userOrderEmail = (order, user, items) =>
-  exports.baseEmailTemplate(`
-  <div style="padding:40px 30px;color:#0f172a;">
+exports.adminNewOrder = (order) =>
+  layout(
+    `New order #${shortId(order)}`,
+    `<p><b>${esc(order.user?.name)}</b> · ${esc(order.user?.email)} · ${esc(order.user?.number)}<br>
+     ${order.paymentMethod === "cod" ? "Cash on delivery" : "Paid online"}</p>
+     ${order.note ? `<p style="background:#f4efe6;padding:10px 12px"><b>Note:</b> ${esc(order.note)}</p>` : ""}
+     ${itemsTable(order)}${addressBlock(order.deliveryAddress)}
+     ${button(`${SITE}/admin/orders`, "OPEN ORDERS")}`
+  );
 
-    <div style="
-      display:inline-block;
-      padding:8px 16px;
-      border-radius:999px;
-      background:#dcfce7;
-      color:#16a34a;
-      font-size:12px;
-      font-weight:700;
-      margin-bottom:18px;
-    ">
-      ORDER CONFIRMED 🎉
-    </div>
+const STATUS_COPY = {
+  Accepted: "The kitchen has accepted your order.",
+  Preparing: "Your order is being prepared.",
+  "Out for Delivery": "Your order is on its way.",
+  Delivered: "Your order has been delivered. Enjoy!",
+  Cancelled: "Your order has been cancelled. If you paid online, the refund will reach you in 5–7 working days.",
+};
 
-    <h2 style="margin:0;font-size:28px;">
-      Hello ${user.name}
-    </h2>
+exports.customerStatusChanged = (order) =>
+  layout(
+    `Order #${shortId(order)}: ${esc(order.status)}`,
+    `<p>${STATUS_COPY[order.status] || `Your order status is now ${esc(order.status)}.`}</p>
+     ${itemsTable(order)}${button(`${SITE}/orders`, "VIEW ORDER")}`
+  );
 
-    <p style="color:#475569;line-height:1.6;font-size:14px;">
-      Thanks for ordering from <b>${process.env.APP_NAME}</b>.
-      Your food is being prepared with care.
-    </p>
-
-    <!-- ORDER CARD -->
-    <div style="
-      margin-top:25px;
-      padding:20px;
-      border-radius:20px;
-      background:#f8fafc;
-      border:1px solid #e2e8f0;
-    ">
-      <p><b>Order ID:</b> #${order._id}</p>
-      <p><b>Status:</b> ${order.status}</p>
-      <p><b>Total:</b> ₹${order.totalPrice}</p>
-    </div>
-
-    <!-- ITEMS -->
-    <h3 style="margin-top:30px;">Your Items</h3>
-
-    <table width="100%" cellspacing="0" cellpadding="0" style="
-      border-collapse:separate;
-      border-spacing:0 10px;
-    ">
-      <tbody>
-        ${items}
-      </tbody>
-    </table>
-
-    <!-- ADDRESS -->
-    <div style="
-      margin-top:30px;
-      padding:18px;
-      border-radius:18px;
-      background:#fff7ed;
-      border:1px solid #fed7aa;
-    ">
-      <b>Delivery Address</b>
-      <p style="margin:6px 0 0;line-height:1.6;color:#7c2d12;">
-        ${order.deliveryAddress.addressLine}<br/>
-        ${order.deliveryAddress.city}, ${order.deliveryAddress.state}<br/>
-        ${order.deliveryAddress.pincode}
-      </p>
-    </div>
-
-    <div style="text-align:center;margin-top:35px;">
-      <a href="https://restufe.vercel.app/orders" style="
-        padding:14px 28px;
-        border-radius:14px;
-        background:linear-gradient(135deg,#f97316,#10b981);
-        color:white;
-        text-decoration:none;
-        font-weight:700;
-        display:inline-block;
-      ">
-        Track Order
-      </a>
-    </div>
-
-  </div>
-`);
-
-/* ===================== ADMIN ORDER EMAIL ===================== */
-exports.adminOrderEmail = (order, user, items) =>
-  exports.baseEmailTemplate(`
-  <div style="padding:40px 30px;">
-
-    <div style="
-      display:inline-block;
-      padding:8px 16px;
-      border-radius:999px;
-      background:#fee2e2;
-      color:#dc2626;
-      font-size:12px;
-      font-weight:700;
-      margin-bottom:18px;
-    ">
-      NEW ORDER 🚨
-    </div>
-
-    <h2 style="margin:0;">New Order Received</h2>
-
-    <div style="
-      margin-top:20px;
-      padding:20px;
-      border-radius:20px;
-      background:#f8fafc;
-      border:1px solid #e2e8f0;
-    ">
-      <p><b>Customer:</b> ${user.name}</p>
-      <p><b>Email:</b> ${user.email}</p>
-      <p><b>Order ID:</b> #${order._id}</p>
-      <p><b>Total:</b> ₹${order.totalPrice}</p>
-    </div>
-
-    <h3 style="margin-top:25px;">Address</h3>
-    <p style="line-height:1.6;">
-      ${order.deliveryAddress.addressLine}<br/>
-      ${order.deliveryAddress.city}, ${order.deliveryAddress.state}<br/>
-      ${order.deliveryAddress.pincode}
-    </p>
-
-    <h3>Items</h3>
-
-    <table width="100%" cellspacing="0" cellpadding="0" style="
-      border-collapse:separate;
-      border-spacing:0 10px;
-    ">
-      <tbody>
-        ${items}
-      </tbody>
-    </table>
-
-    <div style="text-align:center;margin-top:35px;">
-      <a href="https://restufe.vercel.app/admin/orders" style="
-        padding:14px 28px;
-        border-radius:14px;
-        background:#111827;
-        color:white;
-        text-decoration:none;
-        font-weight:700;
-      ">
-        Manage Orders
-      </a>
-    </div>
-
-  </div>
-`);
-
-/* ===================== USER STATUS EMAIL ===================== */
-exports.userOrderStatusEmail = (order, user, items) =>
-  exports.baseEmailTemplate(`
-  <div style="padding:40px 30px;">
-
-    <div style="
-      display:inline-block;
-      padding:8px 16px;
-      border-radius:999px;
-      background:${order.status === "Delivered" ? "#dcfce7" : "#fee2e2"};
-      color:${order.status === "Delivered" ? "#16a34a" : "#dc2626"};
-      font-size:12px;
-      font-weight:700;
-      margin-bottom:18px;
-    ">
-      ORDER ${order.status.toUpperCase()}
-    </div>
-
-    <h2 style="margin:0;">Hi ${user.name}</h2>
-
-    <p style="color:#475569;">
-      Your order status has been updated.
-    </p>
-
-    <div style="
-      padding:20px;
-      border-radius:18px;
-      background:#f8fafc;
-      border:1px solid #e2e8f0;
-    ">
-      <p><b>ID:</b> #${order._id}</p>
-      <p><b>Status:</b> ${order.status}</p>
-      <p><b>Total:</b> ₹${order.totalPrice}</p>
-    </div>
-
-    <table width="100%" cellspacing="0" cellpadding="0" style="
-      border-collapse:separate;
-      border-spacing:0 10px;
-      margin-top:20px;
-    ">
-      <tbody>
-        ${items}
-      </tbody>
-    </table>
-
-    <div style="text-align:center;margin-top:35px;">
-      <a href="https://restufe.vercel.app/orders" style="
-        padding:14px 28px;
-        border-radius:14px;
-        background:linear-gradient(135deg,#f97316,#10b981);
-        color:white;
-        text-decoration:none;
-        font-weight:700;
-      ">
-        View Order
-      </a>
-    </div>
-
-  </div>
-`);
-
-/* ===================== ADMIN STATUS EMAIL ===================== */
-exports.adminOrderStatusEmail = (order, user, items) =>
-  exports.baseEmailTemplate(`
-  <div style="padding:40px 30px;">
-
-    <h2 style="margin:0;">📦 Order Updated</h2>
-
-    <div style="
-      margin-top:20px;
-      padding:20px;
-      border-radius:20px;
-      background:#f8fafc;
-      border:1px solid #e2e8f0;
-    ">
-      <p><b>User:</b> ${user.name}</p>
-      <p><b>Email:</b> ${user.email}</p>
-      <p><b>ID:</b> #${order._id}</p>
-      <p><b>Status:</b> ${order.status}</p>
-      <p><b>Total:</b> ₹${order.totalPrice}</p>
-    </div>
-
-    <table width="100%" cellspacing="0" cellpadding="0" style="
-      border-collapse:separate;
-      border-spacing:0 10px;
-      margin-top:20px;
-    ">
-      <tbody>
-        ${items}
-      </tbody>
-    </table>
-
-    <div style="text-align:center;margin-top:35px;">
-      <a href="https://restufe.vercel.app/admin/orders" style="
-        padding:14px 28px;
-        border-radius:14px;
-        background:#111827;
-        color:white;
-        text-decoration:none;
-        font-weight:700;
-      ">
-        Open Admin Panel
-      </a>
-    </div>
-
-  </div>
-`);
+exports.otpEmail = (name, otp) =>
+  layout(
+    `Welcome, ${esc(name)}.`,
+    `<p>Use this code to verify your email. It expires in 10 minutes.</p>
+     <p style="font-family:Georgia,serif;font-size:34px;letter-spacing:10px;color:#1f1b16;margin:20px 0">${otp}</p>
+     <p style="color:#9a8f80">If you didn't ask for this, you can ignore this email.</p>`
+  );

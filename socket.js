@@ -1,39 +1,42 @@
+const { Server } = require("socket.io");
+const { userFromToken } = require("./middleware/authMiddleware");
+
 let io;
 
-function initSocket(server) {
-  const { Server } = require("socket.io");
-  io = new Server(server, {
-    cors: {
-      origin: "*",
-      methods: ["GET", "POST"],
-    },
+// Rooms: "user:<id>" for each signed-in person, "admins" for every admin.
+function initSocket(server, corsOrigin) {
+  io = new Server(server, { cors: { origin: corsOrigin, methods: ["GET", "POST"] } });
+
+  io.use(async (socket, next) => {
+    const user = socket.handshake.auth?.token ? await userFromToken(socket.handshake.auth.token) : null;
+    if (!user) return next(new Error("unauthorized"));
+    socket.data.user = user;
+    next();
   });
 
   io.on("connection", (socket) => {
-    console.log("⚡ User connected:", socket.id);
-
-    socket.on("joinRoom", (userId) => {
-      socket.join(userId.toString()); // user-specific room
-      console.log(`✅ User ${userId} joined room`);
-    });
-
-    // 👇 Admins join a shared room
-    socket.on("joinAdmin", () => {
-      socket.join("admins");
-      console.log("👨‍💼 Admin joined admin room");
-    });
-
-    socket.on("disconnect", () => {
-      console.log("❌ User disconnected:", socket.id);
-    });
+    const { user } = socket.data;
+    socket.join(`user:${user._id}`);
+    if (user.role === "admin") socket.join("admins");
   });
 }
 
-function emitOrderUpdate(userId, order) {
-    console.log("📢 Sending update for order:", order._id);
-  if (!io) return;
-  io.to(userId.toString()).emit("orderUpdated", order); // send to user
-  io.to("admins").emit("orderUpdated", order);          // send to admins
+const idOf = (ref) => (ref && ref._id ? ref._id : ref)?.toString();
+
+// Tells everyone who cares about an order that it changed: its customer,
+// its delivery person and the admins.
+function emitOrderUpdate(order, { isNew = false } = {}) {
+  if (!io || !order) return;
+  const rooms = ["admins", `user:${idOf(order.user)}`];
+  const rider = idOf(order.deliveryPerson);
+  if (rider) rooms.push(`user:${rider}`);
+  io.to(rooms).emit(isNew ? "orderCreated" : "orderUpdated", order);
 }
 
-module.exports = { initSocket, emitOrderUpdate };
+// When a rider is taken off an order, they need to see it disappear.
+function emitOrderRemoved(riderId, orderId) {
+  if (!io || !riderId) return;
+  io.to(`user:${riderId}`).emit("orderRemoved", { _id: orderId.toString() });
+}
+
+module.exports = { initSocket, emitOrderUpdate, emitOrderRemoved };

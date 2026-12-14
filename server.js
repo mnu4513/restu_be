@@ -1,44 +1,53 @@
+require("dotenv").config();
+const http = require("http");
 const express = require("express");
-const dotenv = require("dotenv");
 const cors = require("cors");
 const morgan = require("morgan");
 const connectDB = require("./config/db");
-const http = require("http");
+const { initSocket } = require("./socket");
+const { errorHandler } = require("./utils/http");
+const { APP_NAME, CATEGORIES, PRICING, CANCEL_WINDOW_MINUTES } = require("./config/constants");
 
-dotenv.config();
+for (const key of ["MONGO_URI", "JWT_SECRET"]) {
+  if (!process.env[key]) {
+    console.error(`Missing ${key} in the environment`);
+    process.exit(1);
+  }
+}
+
+// CLIENT_URL may list several origins, comma separated. Unset allows any origin.
+const origins = (process.env.CLIENT_URL || "").split(",").map((s) => s.trim()).filter(Boolean);
+const corsOrigin = origins.length ? origins : "*";
+
 const app = express();
+app.set("trust proxy", 1);
+app.disable("x-powered-by");
+app.use(cors({ origin: corsOrigin }));
+app.use(express.json({ limit: "200kb" }));
+app.use(morgan(process.env.NODE_ENV === "production" ? "tiny" : "dev"));
 
-app.use(express.json());
-app.use(cors());
-app.use(morgan("dev"));
+app.get("/", (_req, res) => res.send(`${APP_NAME} API is running`));
+app.get("/api/health", (_req, res) => res.json({ ok: true }));
+app.get("/api/meta", (_req, res) =>
+  res.json({ appName: APP_NAME, categories: CATEGORIES, pricing: PRICING, cancelWindowMinutes: CANCEL_WINDOW_MINUTES })
+);
 
-// Routes
-const authRoutes = require("./routes/authRoutes");
-const menuRoutes = require("./routes/menuRoutes");
-const orderRoutes = require("./routes/orderRoutes");
-const adminRoutes = require("./routes/adminRoutes");
-const paymentRoutes = require("./routes/paymentRoutes");
-const addressRoutes = require("./routes/addressRoutes");
-const deliveryRoutes = require("./routes/deliveryRoutes");
-const imageRoutes = require("./routes/imageRoutes");
+app.use("/api/auth", require("./routes/authRoutes"));
+app.use("/api/menu", require("./routes/menuRoutes"));
+app.use("/api/order", require("./routes/orderRoutes"));
+app.use("/api/addresses", require("./routes/addressRoutes"));
+app.use("/api/admin", require("./routes/adminRoutes"));
+app.use("/api/delivery", require("./routes/deliveryRoutes"));
+app.use("/api/payment", require("./routes/paymentRoutes"));
+app.use("/api/image", require("./routes/imageRoutes"));
 
-app.use("/api/auth", authRoutes);
-app.use("/api/menu", menuRoutes);
-app.use("/api/order", orderRoutes);
-app.use("/api/delivery", deliveryRoutes);
-app.use("/api/admin", adminRoutes);
-app.use("/api/payment", paymentRoutes);
-app.use("/api/addresses", addressRoutes);
-app.use("/api/image", imageRoutes);
-
-app.get("/", (req, res) => res.send("API Running..."));
+app.use((req, res) => res.status(404).json({ success: false, message: `No route for ${req.method} ${req.path}` }));
+app.use(errorHandler);
 
 const server = http.createServer(app);
+initSocket(server, corsOrigin);
 
-// ✅ Import socket.js and init
-const { initSocket } = require("./socket");
-initSocket(server);
-
-connectDB();
-const PORT = process.env.PORT;
-server.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
+const PORT = Number(process.env.PORT) || 5000;
+connectDB().then(() => {
+  server.listen(PORT, () => console.log(`🚀 ${APP_NAME} API on port ${PORT}`));
+});

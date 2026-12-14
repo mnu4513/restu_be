@@ -1,475 +1,221 @@
-const User = require("../models/User.js");
-const Order = require("../models/Order.js");
-const { sendEmail } = require("../utils/email");
-const { emitOrderUpdate } = require("../socket.js");
+const User = require("../models/User");
+const Order = require("../models/Order");
+const Menu = require("../models/Menu");
+const { handle, fail, isObjectId, escapeRegex } = require("../utils/http");
+const { ORDER_STATUSES, ORDER_TRANSITIONS } = require("../config/constants");
+const { loadOrder, POPULATE, notifyStatusChange } = require("../services/orderService");
+const { emitOrderUpdate, emitOrderRemoved } = require("../socket");
 
-
-// ======================================================
-// GET ALL USERS
-// GET /api/admin/users
-// ======================================================
-
-exports.getAllUsers = async (req, res) => {
-  try {
-    const users = await User.find()
-      .select("-password");
-
-    res.json(users);
-  } catch (err) {
-    console.error("getAllUsers error:", err);
-
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
-  }
+const startOfDay = (d = new Date()) => {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return x;
 };
 
+// GET /api/admin/stats
+exports.getStats = handle(async (_req, res) => {
+  const today = startOfDay();
+  const weekAgo = new Date(today.getTime() - 6 * 86400000);
+  const monthAgo = new Date(today.getTime() - 29 * 86400000);
+  const live = { status: { $ne: "Cancelled" } };
 
-// ======================================================
-// GET ALL ORDERS
-// GET /api/admin/orders
-// ======================================================
+  const [todayAgg, byStatus, daily, topItems, customers, riders, menuCounts, recent] = await Promise.all([
+    Order.aggregate([
+      { $match: { ...live, createdAt: { $gte: today } } },
+      { $group: { _id: null, revenue: { $sum: "$totalPrice" }, orders: { $sum: 1 } } },
+    ]),
+    Order.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
+    Order.aggregate([
+      { $match: { ...live, createdAt: { $gte: weekAgo } } },
+      {
+        $group: {
+          _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "Asia/Kolkata" } },
+          revenue: { $sum: "$totalPrice" },
+          orders: { $sum: 1 },
+        },
+      },
+      { $sort: { _id: 1 } },
+    ]),
+    Order.aggregate([
+      { $match: { ...live, createdAt: { $gte: monthAgo } } },
+      { $unwind: "$items" },
+      { $group: { _id: "$items.menuItem", name: { $first: "$items.name" }, quantity: { $sum: "$items.quantity" } } },
+      { $sort: { quantity: -1 } },
+      { $limit: 5 },
+      { $lookup: { from: "menus", localField: "_id", foreignField: "_id", as: "menu" } },
+      {
+        $project: {
+          quantity: 1,
+          name: { $ifNull: ["$name", { $arrayElemAt: ["$menu.name", 0] }] },
+          thumbnail: { $arrayElemAt: ["$menu.thumbnail", 0] },
+        },
+      },
+    ]),
+    User.countDocuments({ role: "user" }),
+    User.countDocuments({ role: "delivery", isActive: { $ne: false } }),
+    Menu.aggregate([
+      {
+        $group: {
+          _id: "$category",
+          total: { $sum: 1 },
+          unavailable: { $sum: { $cond: ["$isAvailable", 0, 1] } },
+        },
+      },
+    ]),
+    Order.find().populate(POPULATE).sort({ createdAt: -1 }).limit(6),
+  ]);
 
-exports.getAllOrders = async (req, res) => {
-  try {
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 20;
-    const search = req.query.search || "";
-
-    const query = {};
-
-    // ==========================================
-    // SEARCH
-    // ==========================================
-
-    if (search) {
-      // Search by Order ID or User ID
-      if (/^[0-9a-fA-F]{24}$/.test(search)) {
-        query.$or = [
-          {
-            _id: search,
-          },
-          {
-            user: search,
-          },
-        ];
-      } else {
-        // Search by user email or name
-        const users = await User.find({
-          $or: [
-            {
-              email: {
-                $regex: search,
-                $options: "i",
-              },
-            },
-            {
-              name: {
-                $regex: search,
-                $options: "i",
-              },
-            },
-          ],
-        }).select("_id");
-
-        query.user = {
-          $in: users.map((user) => user._id),
-        };
-      }
-    }
-
-    // ==========================================
-    // PAGINATION
-    // ==========================================
-
-    const total = await Order.countDocuments(query);
-
-    const orders = await Order.find(query)
-      .populate(
-        "user",
-        "name email"
-      )
-      .populate(
-        "items.menuItem",
-        "name price discount thumbnail"
-      )
-      .populate(
-        "deliveryPerson",
-        "name email phone"
-      )
-      .sort({
-        createdAt: -1,
-      })
-      .skip((page - 1) * limit)
-      .limit(limit);
-
-    res.json({
-      success: true,
-      orders,
-      page: Number(page),
-      pages: Math.ceil(total / limit),
-      total,
-    });
-  } catch (err) {
-    console.error("getAllOrders error:", err);
-
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
+  // Fill in days with no orders so the chart has all 7 days.
+  const series = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(weekAgo.getTime() + i * 86400000);
+    const key = d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    const hit = daily.find((x) => x._id === key);
+    series.push({ date: key, revenue: hit?.revenue || 0, orders: hit?.orders || 0 });
   }
-};
 
+  const statusCounts = Object.fromEntries(ORDER_STATUSES.map((s) => [s, 0]));
+  byStatus.forEach((s) => (statusCounts[s._id] = s.count));
 
-// ======================================================
-// UPDATE ORDER STATUS
-// PUT /api/admin/:id/status
-// ======================================================
+  res.json({
+    success: true,
+    today: { revenue: todayAgg[0]?.revenue || 0, orders: todayAgg[0]?.orders || 0 },
+    statusCounts,
+    activeOrders: statusCounts.Pending + statusCounts.Accepted + statusCounts.Preparing + statusCounts["Out for Delivery"],
+    series,
+    topItems,
+    customers,
+    riders,
+    menu: Object.fromEntries(menuCounts.map((m) => [m._id, { total: m.total, unavailable: m.unavailable }])),
+    recent,
+  });
+});
 
-exports.updateStatus = async (req, res) => {
-  try {
-    const { status } = req.body;
-
-    // ==========================================
-    // VALIDATE STATUS
-    // ==========================================
-
-    const allowedStatuses = [
-      "Pending",
-      "Accepted",
-      "Preparing",
-      "Out for Delivery",
-      "Delivered",
-      "Cancelled",
-    ];
-
-    if (!allowedStatuses.includes(status)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid order status",
-      });
-    }
-
-    // ==========================================
-    // FIND ORDER
-    // ==========================================
-
-    let order = await Order.findById(req.params.id)
-      .populate(
-        "user",
-        "name email"
-      );
-
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: "Order not found",
-      });
-    }
-
-    // ==========================================
-    // UPDATE STATUS
-    // ==========================================
-
-    order.status = status;
-
-    await order.save();
-
-    // ==========================================
-    // FULL POPULATION
-    // ==========================================
-
-    order = await Order.findById(order._id)
-      .populate(
-        "user",
-        "name email"
-      )
-      .populate(
-        "items.menuItem",
-        "name price discount thumbnail"
-      )
-      .populate(
-        "deliveryPerson",
-        "name email phone"
-      );
-
-    // ==========================================
-    // SOCKET UPDATE
-    // ==========================================
-
-    emitOrderUpdate(
-      order.user._id.toString(),
-      order
-    );
-
-    // ==========================================
-    // BUILD ITEMS HTML
-    // ==========================================
-
-    const itemsHtml = order.items
-      .map((item) => {
-        const product = item.menuItem;
-
-        const finalPrice =
-          product.price -
-          (product.price *
-            (product.discount || 0)) /
-            100;
-
-        return `
-          <tr>
-            <td style="padding:10px;border-bottom:1px solid #eee;">
-              <img
-                src="${product.thumbnail}"
-                width="60"
-                height="60"
-                style="border-radius:8px;object-fit:cover;"
-              />
-            </td>
-
-            <td style="padding:10px;border-bottom:1px solid #eee;">
-              ${product.name}
-            </td>
-
-            <td
-              style="
-                padding:10px;
-                border-bottom:1px solid #eee;
-                text-align:center;
-              "
-            >
-              ${item.quantity}
-            </td>
-
-            <td
-              style="
-                padding:10px;
-                border-bottom:1px solid #eee;
-                text-align:right;
-              "
-            >
-              ₹${finalPrice}
-            </td>
-          </tr>
-        `;
-      })
-      .join("");
-
-    // ==========================================
-    // EMAIL TEMPLATES
-    // ==========================================
-
-    const {
-      userOrderStatusEmail,
-      adminOrderStatusEmail,
-    } = require("../utils/emailTemplates");
-
-    // ==========================================
-    // USER EMAIL
-    // ==========================================
-
-    await sendEmail({
-      to: order.user.email,
-
-      subject: `Order ${order.status} - ${process.env.APP_NAME}`,
-
-      html: userOrderStatusEmail(
-        order,
-        order.user,
-        itemsHtml
-      ),
-    });
-
-    // ==========================================
-    // ADMIN EMAIL
-    // ==========================================
-
-    await sendEmail({
-      to: process.env.ADMIN_EMAIL,
-
-      subject: `Order ${order.status} - ${order._id}`,
-
-      html: adminOrderStatusEmail(
-        order,
-        order.user,
-        itemsHtml
-      ),
-    });
-
-    res.json({
-      success: true,
-      order,
-    });
-  } catch (err) {
-    console.error(
-      "updateStatus error:",
-      err
-    );
-
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
+// GET /api/admin/users?role=&q=
+exports.getUsers = handle(async (req, res) => {
+  const filter = {};
+  if (req.query.role) filter.role = String(req.query.role);
+  if (req.query.q) {
+    const rx = new RegExp(escapeRegex(String(req.query.q).trim()), "i");
+    const digits = String(req.query.q).replace(/\D/g, "");
+    filter.$or = [{ name: rx }, { email: rx }, ...(digits.length >= 4 ? [{ $expr: { $regexMatch: { input: { $toString: "$number" }, regex: digits } } }] : [])];
   }
-};
+  const users = await User.find(filter).sort({ createdAt: -1 }).limit(500);
+  const counts = await Order.aggregate([
+    { $match: { user: { $in: users.map((u) => u._id) } } },
+    { $group: { _id: "$user", orders: { $sum: 1 }, spent: { $sum: { $cond: [{ $eq: ["$status", "Cancelled"] }, 0, "$totalPrice"] } } } },
+  ]);
+  const byId = new Map(counts.map((c) => [c._id.toString(), c]));
+  res.json({
+    success: true,
+    users: users.map((u) => ({ ...u.toPublic(), orders: byId.get(u._id.toString())?.orders || 0, spent: byId.get(u._id.toString())?.spent || 0 })),
+  });
+});
 
+// PUT /api/admin/users/:id { role?, isActive? }
+exports.updateUser = handle(async (req, res) => {
+  if (!isObjectId(req.params.id)) fail(404, "User not found");
+  if (req.params.id === req.user._id.toString()) fail(400, "You can't change your own account here");
+  const user = await User.findById(req.params.id);
+  if (!user) fail(404, "User not found");
+  if (req.body.role !== undefined) {
+    if (!["user", "delivery", "admin"].includes(req.body.role)) fail(400, "Unknown role");
+    user.role = req.body.role;
+  }
+  if (req.body.isActive !== undefined) user.isActive = Boolean(req.body.isActive);
+  await user.save();
+  res.json({ success: true, user: user.toPublic() });
+});
 
-// ======================================================
-// ASSIGN DELIVERY PERSON
-// PUT /api/admin/orders/:id/assign-delivery
-// ======================================================
+// GET /api/admin/orders?page=&limit=&status=&q=
+exports.getOrders = handle(async (req, res) => {
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+  const query = {};
 
-exports.assignDeliveryPerson = async (req, res) => {
-  try {
-    const { deliveryPersonId } = req.body;
+  const status = String(req.query.status || "");
+  if (status === "active") query.status = { $in: ["Pending", "Accepted", "Preparing", "Out for Delivery"] };
+  else if (ORDER_STATUSES.includes(status)) query.status = status;
 
-    // ==========================================
-    // VALIDATION
-    // ==========================================
-
-    if (!deliveryPersonId) {
-      return res.status(400).json({
-        success: false,
-        message: "Delivery person ID is required",
-      });
+  const q = String(req.query.q || req.query.search || "").trim();
+  if (q) {
+    if (isObjectId(q)) {
+      query.$or = [{ _id: q }, { user: q }];
+    } else {
+      const rx = new RegExp(escapeRegex(q), "i");
+      const users = await User.find({ $or: [{ name: rx }, { email: rx }] }).select("_id");
+      const idTail = /^[0-9a-f]{4,23}$/i.test(q)
+        ? [{ $expr: { $regexMatch: { input: { $toString: "$_id" }, regex: `${q.toLowerCase()}$` } } }]
+        : [];
+      query.$or = [{ user: { $in: users.map((u) => u._id) } }, ...idTail];
     }
+  }
 
-    // ==========================================
-    // FIND DELIVERY USER
-    // ==========================================
+  const [total, orders] = await Promise.all([
+    Order.countDocuments(query),
+    Order.find(query).populate(POPULATE).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit),
+  ]);
+  res.json({ success: true, orders, page, pages: Math.max(1, Math.ceil(total / limit)), total });
+});
 
-    const deliveryPerson = await User.findById(
-      deliveryPersonId
-    ).select("-password");
+// PUT /api/admin/orders/:id/status { status }
+exports.updateStatus = handle(async (req, res) => {
+  const { status } = req.body;
+  if (!isObjectId(req.params.id)) fail(404, "Order not found");
+  const order = await loadOrder(req.params.id);
+  if (!order) fail(404, "Order not found");
+  if (!(ORDER_TRANSITIONS[order.status] || []).includes(status)) {
+    fail(400, `An order that is ${order.status} can't be moved to ${status}`);
+  }
 
-    if (!deliveryPerson) {
-      return res.status(404).json({
-        success: false,
-        message: "Delivery person not found",
-      });
-    }
+  order.status = status;
+  order.history.push({ status, by: "admin" });
+  if (status === "Delivered") {
+    order.deliveryDeliveredAt = order.deliveryDeliveredAt || new Date();
+    if (order.deliveryPerson) order.deliveryStatus = "Delivered";
+    if (order.paymentMethod === "cod") order.paymentInfo = { ...order.paymentInfo, status: "Paid" };
+  }
+  const rider = order.deliveryPerson?._id;
+  await order.save();
 
-    // ==========================================
-    // VERIFY ROLE
-    // ==========================================
+  const full = await loadOrder(order._id);
+  emitOrderUpdate(full);
+  if (status === "Cancelled" && rider) emitOrderRemoved(rider, order._id);
+  notifyStatusChange(full);
+  res.json({ success: true, order: full });
+});
 
-    if (deliveryPerson.role !== "delivery") {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Selected user is not a delivery person",
-      });
-    }
+// PUT /api/admin/orders/:id/assign-delivery { deliveryPersonId } (null to unassign)
+exports.assignDelivery = handle(async (req, res) => {
+  if (!isObjectId(req.params.id)) fail(404, "Order not found");
+  const order = await Order.findById(req.params.id);
+  if (!order) fail(404, "Order not found");
+  if (["Delivered", "Cancelled"].includes(order.status)) fail(400, "This order is already closed");
+  if (["Picked Up", "Out for Delivery"].includes(order.deliveryStatus)) {
+    fail(400, "The rider already has this order. It can't be reassigned now");
+  }
 
-    // ==========================================
-    // FIND ORDER
-    // ==========================================
+  const previous = order.deliveryPerson?.toString();
+  const riderId = req.body.deliveryPersonId;
 
-    const order = await Order.findById(
-      req.params.id
-    );
-
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: "Order not found",
-      });
-    }
-
-    // ==========================================
-    // CHECK ORDER STATUS
-    // ==========================================
-
-    if (
-      order.status === "Delivered" ||
-      order.status === "Cancelled"
-    ) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Cannot assign delivery person to a completed or cancelled order",
-      });
-    }
-
-    // ==========================================
-    // ASSIGN DELIVERY PERSON
-    // ==========================================
-
-    order.deliveryPerson =
-      deliveryPerson._id;
-
+  if (!riderId) {
+    order.deliveryPerson = null;
+    order.deliveryStatus = "Unassigned";
+  } else {
+    if (!isObjectId(String(riderId))) fail(400, "Choose a rider");
+    const rider = await User.findById(riderId);
+    if (!rider || rider.role !== "delivery") fail(400, "That person isn't a delivery rider");
+    if (rider.isActive === false) fail(400, "That rider's account is disabled");
+    order.deliveryPerson = rider._id;
     order.deliveryStatus = "Assigned";
-
-    order.deliveryAssignedAt =
-      new Date();
-
-    // Reset delivery timestamps when reassigning
-    order.deliveryAcceptedAt = null;
-    order.deliveryRejectedAt = null;
-    order.deliveryPickedUpAt = null;
-    order.deliveryDeliveredAt = null;
-
-    await order.save();
-
-    // ==========================================
-    // FULL POPULATION
-    // ==========================================
-
-    const populatedOrder =
-      await Order.findById(order._id)
-        .populate(
-          "user",
-          "name email"
-        )
-        .populate(
-          "items.menuItem",
-          "name price discount thumbnail"
-        )
-        .populate(
-          "deliveryPerson",
-          "name email phone"
-        );
-
-    // ==========================================
-    // CUSTOMER SOCKET UPDATE
-    // ==========================================
-
-    if (populatedOrder.user) {
-      emitOrderUpdate(
-        populatedOrder.user._id.toString(),
-        populatedOrder
-      );
-    }
-
-    // ==========================================
-    // DELIVERY PERSON SOCKET UPDATE
-    // ==========================================
-
-    emitOrderUpdate(
-      deliveryPerson._id.toString(),
-      populatedOrder
-    );
-
-    // ==========================================
-    // RESPONSE
-    // ==========================================
-
-    return res.status(200).json({
-      success: true,
-      message:
-        "Delivery person assigned successfully",
-      order: populatedOrder,
-    });
-  } catch (err) {
-    console.error(
-      "assignDeliveryPerson error:",
-      err
-    );
-
-    return res.status(500).json({
-      success: false,
-      message: err.message,
-    });
+    order.history.push({ status: "Assigned", by: "admin", note: `Assigned to ${rider.name}` });
   }
-};
+  order.deliveryAssignedAt = riderId ? new Date() : null;
+  order.deliveryAcceptedAt = order.deliveryRejectedAt = order.deliveryPickedUpAt = order.deliveryOutAt = null;
+  await order.save();
+
+  const full = await loadOrder(order._id);
+  emitOrderUpdate(full);
+  if (previous && previous !== String(riderId || "")) emitOrderRemoved(previous, order._id);
+  res.json({ success: true, message: riderId ? "Rider assigned" : "Rider removed", order: full });
+});

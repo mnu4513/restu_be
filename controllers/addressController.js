@@ -1,229 +1,79 @@
 const Address = require("../models/Address");
+const { handle, fail, isObjectId } = require("../utils/http");
 
-/* =========================
-   Helper: reset defaults
-========================= */
-const resetDefault = async (userId) => {
-  await Address.updateMany(
-    { user: userId, isDefault: true },
-    { $set: { isDefault: false } }
-  );
-};
+const LETTERS = /^[a-zA-Z][a-zA-Z .-]+$/;
 
-/* =========================
-   ADD ADDRESS
-========================= */
-exports.addAddress = async (req, res) => {
-  try {
-    const count = await Address.countDocuments({
-      user: req.user._id,
-    });
-
-    // First address auto-default
-    if (count === 0) {
-      req.body.isDefault = true;
-    }
-
-    // If setting default → reset others
-    if (req.body.isDefault) {
-      await resetDefault(req.user._id);
-    }
-
-    const address = new Address({
-      ...req.body,
-      user: req.user._id,
-      lastUsed: new Date(),
-    });
-
-    // Validation: Ensure label is provided -- if not, return 400 error (bydefault, Moongoose will set 'Home' as default, but we want to enforce user input)
-if (!address.label) address.label = "Home";  
-if (!["Home", "Work", "Other"].includes(address.label)) return res.status(400).json({ success: false, message: "Label must be one of: Home, Work, Other" });
-if (!address.addressLine) return res.status(400).json({ success: false, message: "Full address is required" });
-if (address.addressLine.length < 10) return res.status(400).json({ success: false, message: "Full address must be at least 10 characters" });
-if (!address.city) return res.status(400).json({ success: false, message: "City is required" });
-if (address.city.length < 3) return res.status(400).json({ success: false, message: "City must be at least 3 characters" });
-if (!/^[a-zA-Z\s]+$/.test(address.city)) return res.status(400).json({ success: false, message: "City must contain only letters and spaces" });
-if (!address.state) return res.status(400).json({ success: false, message: "State is required" });
-if (address.state.length < 3) return res.status(400).json({ success: false, message: "State must be at least 3 characters" });
-if (!/^[a-zA-Z\s]+$/.test(address.state)) return res.status(400).json({ success: false, message: "State must contain only letters and spaces" });
-if (!address.pincode) return res.status(400).json({ success: false, message: "Pincode is required" });  
-if (!/^[1-9][0-9]{5}$/.test(address.pincode)) return res.status(400).json({ success: false, message: "Pincode must be a valid 6-digit number" });
-
-// Save the address
-await address.save();
-
-    res.status(201).json(address);
-  } catch (err) {
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
+const clean = (body, existing = {}) => {
+  const a = { ...existing, ...body };
+  const out = {
+    label: ["Home", "Work", "Other"].includes(a.label) ? a.label : "Home",
+    addressLine: String(a.addressLine || "").trim(),
+    landmark: String(a.landmark || "").trim().slice(0, 80),
+    city: String(a.city || "").trim(),
+    state: String(a.state || "").trim(),
+    pincode: String(a.pincode || "").trim(),
+  };
+  if (out.addressLine.length < 10) fail(400, "Please enter the full address (house, street, area)");
+  if (out.city.length < 2 || !LETTERS.test(out.city)) fail(400, "Please enter a valid city");
+  if (out.state.length < 2 || !LETTERS.test(out.state)) fail(400, "Please enter a valid state");
+  if (!/^[1-9][0-9]{5}$/.test(out.pincode)) fail(400, "Pincode must be 6 digits");
+  const lat = Number(a.location?.lat);
+  const lng = Number(a.location?.lng);
+  if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+    out.location = { lat, lng };
   }
+  return out;
 };
 
-/* =========================
-   GET ALL ADDRESSES
-========================= */
-exports.getAddresses = async (req, res) => {
-  try {
-    const addresses = await Address.find({
-      user: req.user._id,
-    }).sort({ isDefault: -1, updatedAt: -1 });
+const clearDefault = (user) => Address.updateMany({ user, isDefault: true }, { isDefault: false });
+const list = (user) => Address.find({ user }).sort({ isDefault: -1, lastUsed: -1 });
+const findOwn = async (req) => {
+  if (!isObjectId(req.params.id)) fail(404, "Address not found");
+  const address = await Address.findOne({ _id: req.params.id, user: req.user._id });
+  if (!address) fail(404, "Address not found");
+  return address;
+};
 
-    res.json(addresses);
-  } catch (err) {
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
+exports.getAddresses = handle(async (req, res) => res.json(await list(req.user._id)));
+
+exports.addAddress = handle(async (req, res) => {
+  const data = clean(req.body);
+  const count = await Address.countDocuments({ user: req.user._id });
+  if (count >= 10) fail(400, "You can save up to 10 addresses");
+  const isDefault = count === 0 || req.body.isDefault === true;
+  if (isDefault) await clearDefault(req.user._id);
+  const address = await Address.create({ ...data, user: req.user._id, isDefault });
+  res.status(201).json(address);
+});
+
+exports.updateAddress = handle(async (req, res) => {
+  const address = await findOwn(req);
+  Object.assign(address, clean(req.body, address.toObject()));
+  if (req.body.isDefault === true && !address.isDefault) {
+    await clearDefault(req.user._id);
+    address.isDefault = true;
   }
-};
+  await address.save();
+  res.json(address);
+});
 
-/* =========================
-   UPDATE ADDRESS
-========================= */
-exports.updateAddress = async (req, res) => {
-  try {
-    const address = await Address.findOne({
-      _id: req.params.id,
-      user: req.user._id,
-    });
+exports.setDefaultAddress = handle(async (req, res) => {
+  const address = await findOwn(req);
+  await clearDefault(req.user._id);
+  address.isDefault = true;
+  await address.save();
+  res.json(address);
+});
 
-    if (!address) {
-      return res.status(404).json({
-        success: false,
-        message: "Address not found",
-      });
+exports.deleteAddress = handle(async (req, res) => {
+  const address = await findOwn(req);
+  await address.deleteOne();
+  if (address.isDefault) {
+    const next = await Address.findOne({ user: req.user._id }).sort({ lastUsed: -1 });
+    if (next) {
+      next.isDefault = true;
+      await next.save();
     }
-
-    // If setting default → reset others
-    if (req.body.isDefault) {
-      await resetDefault(req.user._id);
-    }
-
-    Object.assign(address, req.body);
-    address.lastUsed = new Date();
-
-    // Validation: Ensure label is provided -- if not, return 400 error (bydefault, Moongoose will set 'Home' as default, but we want to enforce user input)
-if (!address.label) address.label = "Home"; 
-if (!["Home", "Work", "Other"].includes(address.label)) return res.status(400).json({ success: false, message: "Label must be one of 'Home', 'Work', or 'Other'" });
-if (!address.addressLine) return res.status(400).json({ success: false, message: "Full address is required" });
-if (address.addressLine.length < 10) return res.status(400).json({ success: false, message: "Full address must be at least 10 characters" });
-if (!address.city) return res.status(400).json({ success: false, message: "City is required" });
-if (address.city.length < 3) return res.status(400).json({ success: false, message: "City must be at least 3 characters" });
-if (!/^[a-zA-Z\s]+$/.test(address.city)) return res.status(400).json({ success: false, message: "City must contain only letters and spaces" });
-if (!address.state) return res.status(400).json({ success: false, message: "State is required" });
-if (address.state.length < 3) return res.status(400).json({ success: false, message: "State must be at least 3 characters" });
-if (!/^[a-zA-Z\s]+$/.test(address.state)) return res.status(400).json({ success: false, message: "State must contain only letters and spaces" });
-if (!address.pincode) return res.status(400).json({ success: false, message: "Pincode is required" });  
-if (!/^[1-9][0-9]{5}$/.test(address.pincode)) return res.status(400).json({ success: false, message: "Pincode must be a valid 6-digit number" });
-    await address.save();
-
-    res.json(address);
-  } catch (err) {
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
   }
-};
-
-/* =========================
-   DELETE ADDRESS
-   (FIXED: fallback default logic)
-========================= */
-exports.deleteAddress = async (req, res) => {
-  try {
-    const address = await Address.findOneAndDelete({
-      _id: req.params.id,
-      user: req.user._id,
-    });
-
-    if (!address) {
-      return res.status(404).json({
-        success: false,
-        message: "Address not found",
-      });
-    }
-
-    // If deleted address was default → assign new default
-    if (address.isDefault) {
-      const next = await Address.findOne({
-        user: req.user._id,
-      });
-
-      // If we are deleting the last address, no need to set a new default. The schema's default value will handle it when a new address is added.
-      // If there's only one address left, it will automatically be default due to the schema's default value. If there are multiple addresses, we set the next one as default.
-    // If there's a next address, set it as default and update lastUsed
-      if (next) {
-        next.isDefault = true;
-        next.lastUsed = new Date();
-        await next.save();
-      }
-    }
-
-    res.json({
-      success: true,
-      message: "Address deleted successfully",
-    });
-  } catch (err) {
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
-  }
-};
-
-/* =========================
-   GET DEFAULT ADDRESS
-========================= */
-exports.getDefaultAddress = async (req, res) => {
-  try {
-    const address = await Address.findOne({
-      user: req.user._id,
-      isDefault: true,
-    });
-
-    res.json(address);
-  } catch (err) {
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
-  }
-};
-
-/* =========================
-   SET DEFAULT ADDRESS
-========================= */
-exports.setDefaultAddress = async (req, res) => {
-  try {
-    await resetDefault(req.user._id);
-
-    const updated = await Address.findOneAndUpdate(
-      {
-        _id: req.params.id,
-        user: req.user._id,
-      },
-      {
-        isDefault: true,
-        lastUsed: new Date(),
-      },
-      { new: true }
-    );
-
-    if (!updated) {
-      return res.status(404).json({
-        success: false,
-        message: "Address not found",
-      });
-    }
-
-    res.json(updated);
-  } catch (err) {
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
-  }
-};
+  res.json({ success: true, message: "Address removed" });
+});

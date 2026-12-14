@@ -1,581 +1,122 @@
-const mongoose = require("mongoose");
 const Order = require("../models/Order");
+const { handle, fail, isObjectId } = require("../utils/http");
+const { loadOrder, POPULATE, notifyStatusChange } = require("../services/orderService");
+const { emitOrderUpdate } = require("../socket");
 
-// ======================================================
-// GET DELIVERY DASHBOARD
+const ACTIVE = ["Assigned", "Accepted", "Picked Up", "Out for Delivery"];
+
+const ownOrder = async (req) => {
+  if (!isObjectId(req.params.id)) fail(404, "Order not found");
+  const order = await Order.findOne({ _id: req.params.id, deliveryPerson: req.user._id });
+  if (!order) fail(404, "This order isn't assigned to you");
+  return order;
+};
+
+const saveAndBroadcast = async (order, res, message, { notifyCustomer = false } = {}) => {
+  await order.save();
+  const full = await loadOrder(order._id);
+  emitOrderUpdate(full);
+  if (notifyCustomer) notifyStatusChange(full);
+  res.json({ success: true, message, order: full });
+};
+
 // GET /api/delivery/dashboard
-// ======================================================
+exports.getDashboard = handle(async (req, res) => {
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+  const rider = req.user._id;
 
-const getDeliveryDashboard = async (req, res) => {
-  try {
-    const deliveryPersonId = req.user._id;
+  const [active, deliveredToday, deliveredAll, codToday] = await Promise.all([
+    Order.find({ deliveryPerson: rider, deliveryStatus: { $in: ACTIVE }, status: { $ne: "Cancelled" } })
+      .populate(POPULATE)
+      .sort({ deliveryAssignedAt: 1 }),
+    Order.countDocuments({ deliveryPerson: rider, deliveryStatus: "Delivered", deliveryDeliveredAt: { $gte: startOfDay } }),
+    Order.countDocuments({ deliveryPerson: rider, deliveryStatus: "Delivered" }),
+    Order.aggregate([
+      { $match: { deliveryPerson: rider, deliveryStatus: "Delivered", paymentMethod: "cod", deliveryDeliveredAt: { $gte: startOfDay } } },
+      { $group: { _id: null, total: { $sum: "$totalPrice" } } },
+    ]),
+  ]);
 
-    // ==========================================
-    // TODAY DATE RANGE
-    // ==========================================
+  const count = (s) => active.filter((o) => o.deliveryStatus === s).length;
+  res.json({
+    success: true,
+    stats: {
+      newRequests: count("Assigned"),
+      inProgress: count("Accepted") + count("Picked Up") + count("Out for Delivery"),
+      deliveredToday,
+      deliveredAll,
+      cashToCollect: active.filter((o) => o.paymentMethod === "cod").reduce((s, o) => s + o.totalPrice, 0),
+      cashCollectedToday: codToday[0]?.total || 0,
+    },
+    active,
+  });
+});
 
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
+// GET /api/delivery/orders?scope=active|completed|all
+exports.getOrders = handle(async (req, res) => {
+  const filter = { deliveryPerson: req.user._id };
+  if (req.query.scope === "active") Object.assign(filter, { deliveryStatus: { $in: ACTIVE }, status: { $ne: "Cancelled" } });
+  if (req.query.scope === "completed") filter.deliveryStatus = { $in: ["Delivered", "Rejected"] };
+  const orders = await Order.find(filter).populate(POPULATE).sort({ updatedAt: -1 }).limit(200);
+  res.json({ success: true, orders });
+});
 
-    const endOfDay = new Date();
-    endOfDay.setHours(23, 59, 59, 999);
-
-    // ==========================================
-    // GET ALL ASSIGNED ORDERS
-    // ==========================================
-
-    const orders = await Order.find({
-      deliveryPerson: deliveryPersonId,
-    })
-      .populate("user", "name email phone")
-      .populate(
-        "items.menuItem",
-        "name price discount finalPrice thumbnail"
-      )
-      .sort({ createdAt: -1 })
-      .lean();
-
-    // ==========================================
-    // TODAY'S ORDERS
-    // ==========================================
-
-    const todayOrders = orders.filter((order) => {
-      const createdAt = new Date(order.createdAt);
-
-      return (
-        createdAt >= startOfDay &&
-        createdAt <= endOfDay
-      );
-    });
-
-    // ==========================================
-    // DELIVERY STATUS COUNTS
-    // ==========================================
-
-    const assignedOrders = orders.filter(
-      (order) =>
-        order.deliveryStatus === "Assigned"
-    );
-
-    const acceptedOrders = orders.filter(
-      (order) =>
-        order.deliveryStatus === "Accepted"
-    );
-
-    const rejectedOrders = orders.filter(
-      (order) =>
-        order.deliveryStatus === "Rejected"
-    );
-
-    const pickedUpOrders = orders.filter(
-      (order) =>
-        order.deliveryStatus === "Picked Up"
-    );
-
-    const outForDeliveryOrders = orders.filter(
-      (order) =>
-        order.deliveryStatus === "Out for Delivery"
-    );
-
-    const deliveredToday = todayOrders.filter(
-      (order) =>
-        order.deliveryStatus === "Delivered"
-    );
-
-    // ==========================================
-    // ACTIVE DELIVERY
-    // ==========================================
-
-    const activeDelivery =
-      outForDeliveryOrders[0] ||
-      pickedUpOrders[0] ||
-      acceptedOrders[0] ||
-      assignedOrders[0] ||
-      null;
-
-    // ==========================================
-    // RESPONSE
-    // ==========================================
-
-    return res.status(200).json({
-      success: true,
-
-      deliveryPerson: {
-        id: req.user._id,
-        name: req.user.name,
-        email: req.user.email,
-        role: req.user.role,
-      },
-
-      stats: {
-        assigned: assignedOrders.length,
-        accepted: acceptedOrders.length,
-        pickedUp: pickedUpOrders.length,
-        outForDelivery:
-          outForDeliveryOrders.length,
-        delivered: deliveredToday.length,
-        rejected: rejectedOrders.length,
-      },
-
-      activeDelivery,
-
-      todayOrders,
-    });
-  } catch (error) {
-    console.error(
-      "Get delivery dashboard error:",
-      error
-    );
-
-    return res.status(500).json({
-      success: false,
-      message:
-        "Failed to load delivery dashboard",
-    });
-  }
-};
-
-
-// ======================================================
-// GET MY DELIVERIES
-// GET /api/delivery/orders
-// ======================================================
-
-const getMyDeliveries = async (req, res) => {
-  try {
-    const deliveryPersonId = req.user._id;
-
-    const orders = await Order.find({
-      deliveryPerson: deliveryPersonId,
-    })
-      .populate("user", "name email phone")
-      .populate(
-        "items.menuItem",
-        "name price discount finalPrice thumbnail"
-      )
-      .sort({ createdAt: -1 });
-
-    return res.status(200).json({
-      success: true,
-      count: orders.length,
-      orders,
-    });
-  } catch (error) {
-    console.error(
-      "Get delivery orders error:",
-      error
-    );
-
-    return res.status(500).json({
-      success: false,
-      message:
-        "Failed to load deliveries",
-    });
-  }
-};
-
-
-// ======================================================
-// GET DELIVERY ORDER
 // GET /api/delivery/orders/:id
-// ======================================================
+exports.getOrder = handle(async (req, res) => {
+  const order = await ownOrder(req);
+  res.json({ success: true, order: await loadOrder(order._id) });
+});
 
-const getDeliveryOrder = async (req, res) => {
-  try {
-    const { id } = req.params;
-
-    // ==========================================
-    // VALIDATE OBJECT ID
-    // ==========================================
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid order ID",
-      });
-    }
-
-    const deliveryPersonId = req.user._id;
-
-    // ==========================================
-    // FIND ORDER
-    // ==========================================
-
-    const order = await Order.findOne({
-      _id: id,
-      deliveryPerson: deliveryPersonId,
-    })
-      .populate(
-        "user",
-        "name email phone"
-      )
-      .populate(
-        "items.menuItem",
-        "name price discount finalPrice thumbnail"
-      );
-
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message:
-          "Order not found or not assigned to you",
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      order,
-    });
-  } catch (error) {
-    console.error(
-      "Get delivery order error:",
-      error
-    );
-
-    return res.status(500).json({
-      success: false,
-      message:
-        "Failed to load order",
-    });
-  }
-};
-
-
-// ======================================================
-// ACCEPT DELIVERY
 // PUT /api/delivery/orders/:id/accept
-// ======================================================
+exports.accept = handle(async (req, res) => {
+  const order = await ownOrder(req);
+  if (order.status === "Cancelled") fail(400, "This order was cancelled");
+  if (order.deliveryStatus !== "Assigned") fail(400, `This delivery is already ${order.deliveryStatus.toLowerCase()}`);
+  order.deliveryStatus = "Accepted";
+  order.deliveryAcceptedAt = new Date();
+  order.history.push({ status: "Rider accepted", by: "delivery" });
+  await saveAndBroadcast(order, res, "Delivery accepted");
+});
 
-const acceptDelivery = async (req, res) => {
-  try {
-    const { id } = req.params;
+// PUT /api/delivery/orders/:id/reject { reason }
+exports.reject = handle(async (req, res) => {
+  const order = await ownOrder(req);
+  if (order.deliveryStatus !== "Assigned") fail(400, "Only new requests can be declined");
+  order.deliveryStatus = "Rejected";
+  order.deliveryRejectedAt = new Date();
+  order.history.push({ status: "Rider declined", by: "delivery", note: String(req.body.reason || "").slice(0, 200) });
+  await saveAndBroadcast(order, res, "Delivery declined");
+});
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid order ID",
-      });
-    }
+const NEXT = { Accepted: "Picked Up", "Picked Up": "Out for Delivery", "Out for Delivery": "Delivered" };
 
-    const deliveryPersonId = req.user._id;
-
-    const order = await Order.findOne({
-      _id: id,
-      deliveryPerson: deliveryPersonId,
-    });
-
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message:
-          "Order not found or not assigned to you",
-      });
-    }
-
-    // ==========================================
-    // STATUS CHECK
-    // ==========================================
-
-    if (order.deliveryStatus !== "Assigned") {
-      return res.status(400).json({
-        success: false,
-        message:
-          `Cannot accept delivery when status is '${order.deliveryStatus}'`,
-      });
-    }
-
-    // ==========================================
-    // ACCEPT DELIVERY
-    // ==========================================
-
-    order.deliveryStatus = "Accepted";
-    order.deliveryAcceptedAt = new Date();
-
-    await order.save();
-
-    return res.status(200).json({
-      success: true,
-      message:
-        "Delivery accepted successfully",
-      order,
-    });
-  } catch (error) {
-    console.error(
-      "Accept delivery error:",
-      error
-    );
-
-    return res.status(500).json({
-      success: false,
-      message:
-        "Failed to accept delivery",
-    });
+// PUT /api/delivery/orders/:id/status { status }
+exports.updateStatus = handle(async (req, res) => {
+  const order = await ownOrder(req);
+  const { status } = req.body;
+  if (order.status === "Cancelled") fail(400, "This order was cancelled");
+  if (NEXT[order.deliveryStatus] !== status) {
+    fail(400, `You can't go from ${order.deliveryStatus} to ${status}`);
   }
-};
+  if (status === "Picked Up" && order.status === "Pending") fail(400, "The kitchen hasn't accepted this order yet");
 
-
-// ======================================================
-// REJECT DELIVERY
-// PUT /api/delivery/orders/:id/reject
-// ======================================================
-
-const rejectDelivery = async (req, res) => {
-  try {
-    const { id } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid order ID",
-      });
+  order.deliveryStatus = status;
+  let customerUpdate = false;
+  if (status === "Picked Up") order.deliveryPickedUpAt = new Date();
+  if (status === "Out for Delivery") {
+    order.deliveryOutAt = new Date();
+    if (order.status !== "Out for Delivery") {
+      order.status = "Out for Delivery";
+      customerUpdate = true;
     }
-
-    const deliveryPersonId = req.user._id;
-
-    const order = await Order.findOne({
-      _id: id,
-      deliveryPerson: deliveryPersonId,
-    });
-
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message:
-          "Order not found or not assigned to you",
-      });
-    }
-
-    // ==========================================
-    // STATUS CHECK
-    // ==========================================
-
-    if (order.deliveryStatus !== "Assigned") {
-      return res.status(400).json({
-        success: false,
-        message:
-          `Cannot reject delivery when status is '${order.deliveryStatus}'`,
-      });
-    }
-
-    // ==========================================
-    // REJECT DELIVERY
-    // ==========================================
-
-    order.deliveryStatus = "Rejected";
-    order.deliveryRejectedAt = new Date();
-
-    await order.save();
-
-    return res.status(200).json({
-      success: true,
-      message:
-        "Delivery rejected successfully",
-      order,
-    });
-  } catch (error) {
-    console.error(
-      "Reject delivery error:",
-      error
-    );
-
-    return res.status(500).json({
-      success: false,
-      message:
-        "Failed to reject delivery",
-    });
   }
-};
-
-
-// ======================================================
-// UPDATE DELIVERY STATUS
-// PUT /api/delivery/orders/:id/status
-// ======================================================
-
-const updateDeliveryStatus = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { status } = req.body;
-
-    const deliveryPersonId = req.user._id;
-
-    // ==========================================
-    // VALIDATE ORDER ID
-    // ==========================================
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid order ID",
-      });
-    }
-
-    // ==========================================
-    // ALLOWED STATUS
-    // ==========================================
-
-    const allowedStatuses = [
-      "Picked Up",
-      "Out for Delivery",
-      "Delivered",
-    ];
-
-    if (!allowedStatuses.includes(status)) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Invalid delivery status",
-      });
-    }
-
-    // ==========================================
-    // FIND ORDER
-    // ==========================================
-
-    const order = await Order.findOne({
-      _id: id,
-      deliveryPerson: deliveryPersonId,
-    });
-
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message:
-          "Order not found or not assigned to you",
-      });
-    }
-
-    // ==========================================
-    // VALID STATUS TRANSITIONS
-    // ==========================================
-
-    const validTransitions = {
-      Assigned: ["Accepted"],
-
-      Accepted: ["Picked Up"],
-
-      "Picked Up": [
-        "Out for Delivery",
-      ],
-
-      "Out for Delivery": [
-        "Delivered",
-      ],
-
-      Delivered: [],
-
-      Rejected: [],
-    };
-
-    const nextStatuses =
-      validTransitions[
-        order.deliveryStatus
-      ] || [];
-
-    /*
-     * This endpoint handles:
-     *
-     * Accepted → Picked Up
-     * Picked Up → Out for Delivery
-     * Out for Delivery → Delivered
-     */
-
-    if (!nextStatuses.includes(status)) {
-      return res.status(400).json({
-        success: false,
-        message:
-          `Cannot change delivery status from '${order.deliveryStatus}' to '${status}'`,
-      });
-    }
-
-    // ==========================================
-    // UPDATE DELIVERY STATUS
-    // ==========================================
-
-    order.deliveryStatus = status;
-
-    // ==========================================
-    // TIMESTAMPS
-    // ==========================================
-
-    if (status === "Picked Up") {
-      order.deliveryPickedUpAt =
-        new Date();
-    }
-
-    if (
-      status === "Out for Delivery"
-    ) {
-      /*
-       * Your current Order model
-       * does not have an
-       * outForDeliveryAt field.
-       *
-       * So we don't save a timestamp here.
-       */
-    }
-
-    if (status === "Delivered") {
-      order.deliveryDeliveredAt =
-        new Date();
-
-      /*
-       * Overall order is now delivered.
-       */
-      order.status = "Delivered";
-    }
-
-    await order.save();
-
-    // ==========================================
-    // POPULATE ORDER
-    // ==========================================
-
-    const populatedOrder =
-      await Order.findById(order._id)
-        .populate(
-          "user",
-          "name email phone"
-        )
-        .populate(
-          "items.menuItem",
-          "name price discount finalPrice thumbnail"
-        )
-        .populate(
-          "deliveryPerson",
-          "name email phone"
-        );
-
-    return res.status(200).json({
-      success: true,
-      message:
-        "Delivery status updated successfully",
-      order: populatedOrder,
-    });
-  } catch (error) {
-    console.error(
-      "Update delivery status error:",
-      error
-    );
-
-    return res.status(500).json({
-      success: false,
-      message:
-        "Failed to update delivery status",
-    });
+  if (status === "Delivered") {
+    order.deliveryDeliveredAt = new Date();
+    order.status = "Delivered";
+    if (order.paymentMethod === "cod") order.paymentInfo = { ...order.paymentInfo, status: "Paid" };
+    customerUpdate = true;
   }
-};
-
-
-// ======================================================
-// EXPORTS
-// ======================================================
-
-module.exports = {
-  getDeliveryDashboard,
-  getMyDeliveries,
-  getDeliveryOrder,
-  acceptDelivery,
-  rejectDelivery,
-  updateDeliveryStatus,
-};
+  order.history.push({ status, by: "delivery" });
+  await saveAndBroadcast(order, res, `Marked as ${status.toLowerCase()}`, { notifyCustomer: customerUpdate });
+});

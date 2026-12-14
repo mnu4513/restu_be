@@ -1,123 +1,81 @@
 const PDFDocument = require("pdfkit");
+const { APP_NAME } = require("../config/constants");
 
-exports.generateInvoiceBuffer = (order, user) => {
-  return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ margin: 40 });
+// PDFKit's built-in fonts can't draw the rupee sign, so amounts use "Rs.".
+const money = (n) => `Rs. ${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-    const buffers = [];
-    doc.on("data", (chunk) => buffers.push(chunk));
-    doc.on("end", () => resolve(Buffer.concat(buffers)));
+exports.generateInvoiceBuffer = (order) =>
+  new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ margin: 50, size: "A4" });
+    const chunks = [];
+    doc.on("data", (c) => chunks.push(c));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
     doc.on("error", reject);
 
-    /* ===================== HEADER ===================== */
-    doc
-      .fillColor("#0f172a")
-      .fontSize(22)
-      .font("Helvetica-Bold")
-      .text(process.env.APP_NAME, { align: "center" });
+    const ink = "#1f1b16";
+    const muted = "#8a8073";
+    const gold = "#9a7b4f";
+    const left = 50;
+    const right = 545;
 
-    doc
-      .moveDown(0.3)
-      .fontSize(14)
-      .fillColor("#f97316")
-      .text("INVOICE", { align: "center", underline: false });
+    doc.font("Times-Roman").fontSize(26).fillColor(ink).text(APP_NAME.toUpperCase(), left, 50, { characterSpacing: 4 });
+    doc.font("Helvetica").fontSize(9).fillColor(gold).text("KITCHEN & PANTRY", left, 82, { characterSpacing: 2 });
+    doc.font("Helvetica-Bold").fontSize(11).fillColor(ink).text("TAX INVOICE", left, 50, { align: "right" });
+    doc.font("Helvetica").fontSize(9).fillColor(muted)
+      .text(`Invoice #${order._id.toString().slice(-8).toUpperCase()}`, left, 66, { align: "right" })
+      .text(new Date(order.createdAt).toLocaleString("en-IN"), { align: "right" });
 
-    doc.moveDown(1);
+    doc.moveTo(left, 110).lineTo(right, 110).strokeColor("#e7dccb").stroke();
 
-    /* ===================== ORDER INFO CARD ===================== */
-    doc
-      .rect(40, doc.y, 515, 90)
-      .fill("#f8fafc");
+    const a = order.deliveryAddress || {};
+    doc.font("Helvetica-Bold").fontSize(9).fillColor(gold).text("BILLED TO", left, 128);
+    doc.font("Helvetica").fontSize(10).fillColor(ink)
+      .text(order.user?.name || "", left, 142)
+      .fillColor(muted)
+      .text(order.user?.email || "")
+      .text([a.addressLine, a.landmark].filter(Boolean).join(", "), { width: 260 })
+      .text(`${a.city || ""}, ${a.state || ""} ${a.pincode || ""}`);
 
-    doc.fillColor("#0f172a");
+    doc.font("Helvetica-Bold").fontSize(9).fillColor(gold).text("PAYMENT", 350, 128);
+    doc.font("Helvetica").fontSize(10).fillColor(ink)
+      .text(order.paymentMethod === "cod" ? "Cash on delivery" : "Paid online", 350, 142)
+      .fillColor(muted)
+      .text(order.paymentInfo?.paymentId || "");
 
-    doc
-      .fontSize(10)
-      .text(`Order ID: #${order._id}`, 50, doc.y + 10);
+    let y = 230;
+    doc.font("Helvetica-Bold").fontSize(9).fillColor(muted);
+    doc.text("ITEM", left, y).text("QTY", 330, y, { width: 40, align: "right" })
+      .text("PRICE", 380, y, { width: 75, align: "right" }).text("AMOUNT", 465, y, { width: 80, align: "right" });
+    y += 16;
+    doc.moveTo(left, y).lineTo(right, y).strokeColor("#e7dccb").stroke();
+    y += 10;
 
-    doc
-      .text(`Customer: ${user.name}`, 50, doc.y + 10);
+    doc.font("Helvetica").fontSize(10).fillColor(ink);
+    for (const i of order.items) {
+      const name = i.name || i.menuItem?.name || "Item";
+      const unit = i.unitPrice ?? i.menuItem?.finalPrice ?? 0;
+      doc.text(name, left, y, { width: 270 });
+      doc.text(String(i.quantity), 330, y, { width: 40, align: "right" })
+        .text(money(unit), 380, y, { width: 75, align: "right" })
+        .text(money(unit * i.quantity), 465, y, { width: 80, align: "right" });
+      y += Math.max(20, doc.heightOfString(name, { width: 270 }) + 8);
+    }
 
-    doc
-      .text(`Email: ${user.email}`, 50, doc.y + 10);
+    doc.moveTo(330, y).lineTo(right, y).strokeColor("#e7dccb").stroke();
+    y += 10;
+    const line = (label, value, bold) => {
+      doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(bold ? 12 : 10).fillColor(bold ? ink : muted);
+      doc.text(label, 330, y, { width: 125 }).text(value, 455, y, { width: 90, align: "right" });
+      y += bold ? 22 : 16;
+    };
+    if (order.subtotal != null) {
+      line("Subtotal", money(order.subtotal));
+      line("Delivery", order.deliveryFee ? money(order.deliveryFee) : "Free");
+      line("Taxes", money(order.tax));
+    }
+    line("Total", money(order.totalPrice), true);
 
-    doc
-      .text(`Status: ${order.status}`, 50, doc.y + 10);
-
-    doc.moveDown(3);
-
-    /* ===================== ITEMS SECTION TITLE ===================== */
-    doc
-      .fillColor("#0f172a")
-      .fontSize(14)
-      .font("Helvetica-Bold")
-      .text("Items Ordered");
-
-    doc.moveDown(0.5);
-
-    /* ===================== TABLE HEADER ===================== */
-    doc
-      .fontSize(10)
-      .fillColor("#64748b")
-      .text("Item", 50)
-      .text("Qty", 300)
-      .text("Price", 400);
-
-    doc.moveDown(0.5);
-    doc.moveTo(50, doc.y).lineTo(550, doc.y).strokeColor("#e2e8f0").stroke();
-
-    doc.moveDown(0.5);
-
-    /* ===================== ITEMS ===================== */
-    order.items.forEach((item) => {
-      const p = item.menuItem;
-
-      const price =
-        p.price - (p.price * (p.discount || 0)) / 100;
-
-      doc
-        .fillColor("#0f172a")
-        .fontSize(11)
-        .text(p.name, 50)
-        .text(item.quantity.toString(), 300)
-        .fillColor("#10b981")
-        .text(`₹${price}`, 400);
-
-      doc.moveDown(0.8);
-    });
-
-    /* ===================== TOTAL BOX ===================== */
-    doc.moveDown(1);
-
-    doc
-      .rect(350, doc.y, 200, 50)
-      .fill("#ecfdf5");
-
-    doc
-      .fillColor("#065f46")
-      .fontSize(12)
-      .font("Helvetica-Bold")
-      .text(`TOTAL: ₹${order.totalPrice}`, 360, doc.y + 18);
-
-    doc.moveDown(3);
-
-    /* ===================== FOOTER ===================== */
-    doc
-      .fillColor("#94a3b8")
-      .fontSize(10)
-      .text(
-        `Thank you for ordering from ${process.env.APP_NAME}.`,
-        50,
-        doc.page.height - 80,
-        { align: "center" }
-      );
-
-    doc
-      .text(
-        "This is a system generated invoice.",
-        { align: "center" }
-      );
-
+    doc.font("Helvetica").fontSize(9).fillColor(muted)
+      .text(`Thank you for dining with ${APP_NAME}. This is a computer generated invoice.`, left, 760, { align: "center", width: right - left });
     doc.end();
   });
-};

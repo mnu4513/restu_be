@@ -1,249 +1,74 @@
-const express = require("express");
-const Razorpay = require("razorpay");
+const router = require("express").Router();
 const crypto = require("crypto");
-const mongoose = require("mongoose");
-
+const Razorpay = require("razorpay");
 const Order = require("../models/Order");
-const Menu = require("../models/Menu");
-const Address = require("../models/Address");
-const { generateInvoiceBuffer } = require("../utils/generateInvoice");
+const { protect, customer } = require("../middleware/authMiddleware");
+const { handle, fail } = require("../utils/http");
+const { quoteItems, createOrder, loadOrder } = require("../services/orderService");
+const { APP_NAME } = require("../config/constants");
 
-const { protect } = require("../middleware/authMiddleware");
-const { sendEmail } = require("../utils/email");
-const {
-  userOrderEmail,
-  adminOrderEmail
-} = require("../utils/emailTemplates");
+const razorpay =
+  process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET
+    ? new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET })
+    : null;
 
-const { emitOrderUpdate } = require("../socket");
+const requireRazorpay = (_req, _res, next) =>
+  razorpay ? next() : next(Object.assign(new Error("Online payment isn't set up"), { status: 503 }));
 
-const router = express.Router();
+const toPaise = (rupees) => Math.round(rupees * 100);
 
+// POST /api/payment/create-order { items } - the amount is always worked out here
+router.post("/create-order", protect, customer, requireRazorpay, handle(async (req, res) => {
+  const { totalPrice } = await quoteItems(req.body.items);
+  const rp = await razorpay.orders.create({
+    amount: toPaise(totalPrice),
+    currency: "INR",
+    receipt: `rcpt_${Date.now()}`,
+    notes: { userId: req.user._id.toString() },
+  });
+  res.json({
+    success: true,
+    id: rp.id,
+    amount: rp.amount,
+    currency: rp.currency,
+    key: process.env.RAZORPAY_KEY_ID,
+    name: APP_NAME,
+  });
+}));
 
-// ================= RAZORPAY INSTANCE =================
-const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID,
-  key_secret: process.env.RAZORPAY_KEY_SECRET,
-});
+// POST /api/payment/verify { razorpay_order_id, razorpay_payment_id, razorpay_signature, items, addressId, note }
+router.post("/verify", protect, customer, requireRazorpay, handle(async (req, res) => {
+  const { razorpay_order_id: orderId, razorpay_payment_id: paymentId, razorpay_signature: signature } = req.body;
+  if (!orderId || !paymentId || !signature) fail(400, "Payment details are missing");
 
-
-// =====================================================
-// ✅ CREATE RAZORPAY ORDER
-// =====================================================
-router.post("/create-order", protect, async (req, res) => {
-  try {
-    const { amount } = req.body;
-
-    if (!amount || amount <= 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid amount",
-      });
-    }
-
-    const order = await razorpay.orders.create({
-      amount,
-      currency: "INR",
-      receipt: "receipt_" + Date.now(),
-    });
-
-    res.json(order);
-
-  } catch (err) {
-    console.error("Create Razorpay Order Error:", err);
-    res.status(500).json({
-      success: false,
-      message: "Error creating Razorpay order",
-    });
-  }
-});
-
-
-// =====================================================
-// ✅ VERIFY PAYMENT + CREATE ORDER + SEND EMAIL
-// =====================================================
-router.post("/verify", protect, async (req, res) => {
-
-  const {
-    razorpay_order_id,
-    razorpay_payment_id,
-    razorpay_signature,
-    items,
-    addressId
-  } = req.body;
-
-
-  // ================= VERIFY SIGNATURE =================
-  const body = razorpay_order_id + "|" + razorpay_payment_id;
-
-  const expectedSignature = crypto
+  const expected = crypto
     .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-    .update(body.toString())
+    .update(`${orderId}|${paymentId}`)
     .digest("hex");
+  const ok = expected.length === String(signature).length &&
+    crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(String(signature)));
+  if (!ok) fail(400, "We couldn't verify this payment");
 
-  if (expectedSignature !== razorpay_signature) {
-    return res.status(400).json({
-      success: false,
-      message: "Invalid payment signature",
-    });
+  // The same payment may be confirmed twice (e.g. a retried request).
+  const existing = await Order.findOne({ "paymentInfo.orderId": orderId });
+  if (existing) return res.json({ success: true, order: await loadOrder(existing._id) });
+
+  const rp = await razorpay.orders.fetch(orderId);
+  if (rp.notes?.userId !== req.user._id.toString()) fail(400, "This payment belongs to another account");
+  const { totalPrice } = await quoteItems(req.body.items);
+  if (rp.amount_paid < toPaise(totalPrice)) {
+    fail(409, "Prices changed while you were paying. Please contact us and we'll sort it out");
   }
 
-
-  try {
-
-    // ================= CALCULATE TOTAL =================
-    let totalPrice = 0;
-
-    for (let i of items) {
-      const menuItem = await Menu.findById(i._id || i.menuItem);
-
-      if (!menuItem) {
-        return res.status(404).json({
-          success: false,
-          message: `Menu item not found: ${i._id || i.menuItem}`,
-        });
-      }
-
-      totalPrice +=
-        (menuItem.price - (menuItem.price * (menuItem.discount || 0)) / 100)
-        * i.quantity;
-    }
-
-
-    // ================= VALIDATE ADDRESS =================
-    if (!mongoose.Types.ObjectId.isValid(addressId)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid addressId format",
-      });
-    }
-
-    const address = await Address.findOne({
-      _id: new mongoose.Types.ObjectId(addressId),
-      user: req.user._id,
-    });
-
-    if (!address) {
-      return res.status(400).json({
-        success: false,
-        message: "Address not found",
-      });
-    }
-
-
-    // ================= SAVE ORDER =================
-    const order = new Order({
-      user: req.user._id,
-      items: items.map(i => ({
-        menuItem: i._id || i.menuItem,
-        quantity: i.quantity,
-      })),
-      totalPrice,
-      status: "Pending",
-      deliveryAddress: {
-        label: address.label,
-        addressLine: address.addressLine,
-        city: address.city,
-        state: address.state,
-        pincode: address.pincode,
-        location: address.location,
-      },
-      paymentInfo: {
-        orderId: razorpay_order_id,
-        paymentId: razorpay_payment_id,
-        signature: razorpay_signature,
-        status: "Paid",
-      },
-    });
-
-    await order.save();
-
-
-    // ================= POPULATE ORDER =================
-    const populatedOrder = await Order.findById(order._id)
-      .populate("user", "name email")
-      .populate("items.menuItem", "name price discount thumbnail"); // ⭐ added thumbnail
-
-
-    // ================= SOCKET EMIT =================
-    emitOrderUpdate(order.user._id.toString(), populatedOrder);
-
-
-    // =====================================================
-    // ⭐ BUILD ITEMS HTML WITH THUMBNAIL
-    // =====================================================
-    const itemsHtml = populatedOrder.items.map(item => {
-
-      const product = item.menuItem;
-
-      const finalPrice =
-        product.price - (product.price * (product.discount || 0)) / 100;
-
-      return `
-      <tr>
-        <td style="padding:10px; border-bottom:1px solid #eee;">
-          <img 
-            src="${product.thumbnail}" 
-            alt="${product.name}" 
-            width="60"
-            height="60"
-            style="border-radius:8px; object-fit:cover;"
-          />
-        </td>
-
-        <td style="padding:10px; border-bottom:1px solid #eee;">
-          ${product.name}
-        </td>
-
-        <td style="padding:10px; border-bottom:1px solid #eee; text-align:center;">
-          ${item.quantity}
-        </td>
-
-        <td style="padding:10px; border-bottom:1px solid #eee; text-align:right;">
-          ₹${finalPrice}
-        </td>
-      </tr>
-      `;
-    }).join("");
-
-
-    // ================= SEND USER EMAIL =================
-    const pdfBuffer = await generateInvoiceBuffer(populatedOrder, req.user);
-
-await sendEmail({
-  to: req.user.email,
-  subject: `Order Confirmed - ${process.env.APP_NAME}`,
-  html: userOrderEmail(populatedOrder, req.user, itemsHtml),
-  attachments: [
-    {
-      filename: `invoice-${populatedOrder._id}.pdf`,
-      content: pdfBuffer.toString("base64")
-    }
-  ]
-});
-
-
-    // ================= SEND ADMIN EMAIL =================
-  await sendEmail({
-  to: process.env.ADMIN_EMAIL,
-  subject: `New Order Received - ${order._id}`,
-  html: adminOrderEmail(populatedOrder, req.user, itemsHtml)
-});
-
-
-    res.json({
-      success: true,
-      order: populatedOrder,
-    });
-
-  } catch (err) {
-    console.error("Verify Payment Error:", err);
-
-    res.status(500).json({
-      success: false,
-      message: err.message,
-    });
-  }
-});
+  const order = await createOrder({
+    user: req.user,
+    items: req.body.items,
+    addressId: req.body.addressId,
+    note: req.body.note,
+    paymentMethod: "online",
+    paymentInfo: { orderId, paymentId, signature, status: "Paid" },
+  });
+  res.status(201).json({ success: true, order });
+}));
 
 module.exports = router;

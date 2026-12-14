@@ -1,238 +1,199 @@
-const User = require("../models/User");
+const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
-const { sendEmail } = require("../utils/email");
+const bcrypt = require("bcryptjs");
+const User = require("../models/User");
+const { handle, fail } = require("../utils/http");
+const { sendEmail, emailEnabled } = require("../utils/email");
+const { otpEmail } = require("../utils/emailTemplates");
+const { APP_NAME } = require("../config/constants");
 
-let otpStore = {}; // in-memory OTP store for testing; use Redis in production
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_RESEND_MS = 45 * 1000;
+const otps = new Map(); // `${purpose}:${email}` -> { hash, expires, attempts, sentAt }
 
-const generateToken = (id) =>
-  jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: "30d" });
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const NAME_RE = /^[a-zA-Z][a-zA-Z .'-]{1,39}$/;
+const PHONE_RE = /^[6-9]\d{9}$/;
 
-const generateOtp = () => Math.floor(100000 + Math.random() * 900000).toString();
+const normEmail = (e) => String(e || "").trim().toLowerCase();
+const hashOtp = (otp) => crypto.createHash("sha256").update(String(otp)).digest("hex");
+const signSession = (user) => jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: "30d" });
+const session = (user) => ({ success: true, user: user.toPublic(), token: signSession(user) });
 
-// Basic throttle: allow OTP request every 60s per phone (for testing)
-const canRequestOtp = (email) => {
-  const rec = otpStore[email];
-  if (!rec) return true;
-  return Date.now() - (rec.lastRequestedAt || 0) > 60 * 1000;
+const checkName = (name) => {
+  if (!name || !NAME_RE.test(String(name).trim())) fail(400, "Please enter your name (letters only, 2–40 characters)");
+  return String(name).trim();
+};
+const checkPhone = (number) => {
+  const digits = String(number || "").replace(/\D/g, "").slice(-10);
+  if (!PHONE_RE.test(digits)) fail(400, "Please enter a valid 10-digit mobile number");
+  return Number(digits);
+};
+const checkPassword = (password) => {
+  if (typeof password !== "string" || password.length < 8) fail(400, "Password must be at least 8 characters");
+  if (password.length > 72) fail(400, "Password must be at most 72 characters");
+  return password;
 };
 
-exports.sendOtp = async (req, res) => {
-  try {
-    const { name, email} = req.body;
+// Prunes expired codes so the map can't grow forever.
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of otps) if (v.expires < now) otps.delete(k);
+}, 60 * 1000).unref();
 
-// ================= VALIDATION =================
-if (!name) return res.status(400).json({ success: false, message: "Name required" });
-if (!/^[a-zA-Z\s]+$/.test(name)) return res.status(400).json({ success: false, message: "Name must contain only letters and spaces" });
-if (name.trim().length < 3) return res.status(400).json({ success: false, message: "Name must be at least 3 characters" });
-if (name.trim().length > 30) return res.status(400).json({ success: false, message: "Name must be less than 30 characters" });
-if (!email) return res.status(400).json({ success: false, message: "E-mail required" });
-if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ success: false, message: "Invalid E-mail format" });
-
-
-
-    // ================= RATE LIMIT =================
-    if (!canRequestOtp(email)) {
-      return res.status(429).json({
-        success: false,
-        message: "OTP recently requested. Please wait before trying again."
-      });
-    }
-
-    // ================= GENERATE OTP =================
-    const otp = generateOtp();
-    const expires = Date.now() + 5 * 60 * 1000; // 5 minutes
-
-    otpStore[email] = {
-      otp: Number(otp),
-      expires,
-      attempts: 0,
-      lastRequestedAt: Date.now(),
-    };
-
-    // ================= EMAIL TEMPLATE =================
-    const emailHtml = `
-    <div style="font-family: Arial, sans-serif; background:#f4f6f8; padding:40px 0;">
-      <div style="max-width:500px; margin:auto; background:white; border-radius:10px; overflow:hidden; box-shadow:0 4px 12px rgba(0,0,0,0.1);">
-        
-        <div style="background:#2563eb; color:white; text-align:center; padding:20px;">
-          <h2 style="margin:0;">Account Verification</h2>
-        </div>
-
-        <div style="padding:30px; color:#333;">
-          <p style="font-size:16px;">Hello <strong>${name}</strong>,</p>
-
-          <p style="font-size:15px;">
-            Thank you for registering. Please use the One-Time Password (OTP) below to complete your verification.
-          </p>
-
-          <div style="text-align:center; margin:30px 0;">
-            <div style="
-              display:inline-block;
-              background:#f1f5f9;
-              padding:15px 30px;
-              font-size:28px;
-              font-weight:bold;
-              letter-spacing:4px;
-              border-radius:8px;
-              color:#111827;
-            ">
-              ${otp}
-            </div>
-          </div>
-
-          <p style="font-size:14px; color:#555;">
-            This OTP is valid for <strong>5 minutes</strong>. Please do not share it with anyone.
-          </p>
-
-          <p style="font-size:14px; color:#555;">
-            If you did not request this OTP, please ignore this email.
-          </p>
-
-          <p style="margin-top:30px;">
-            Best regards,<br>
-            <strong>${process.env.APP_NAME || "Your Company"}</strong>
-          </p>
-        </div>
-
-        <div style="background:#f9fafb; text-align:center; padding:15px; font-size:12px; color:#888;">
-          <a href="https://restufe.vercel.app" target="_blank" style="text-decoration:none;color:#888;">
-            © ${new Date().getFullYear()} ${process.env.APP_NAME || "Your Company"}
-          </a>
-        </div>
-
-      </div>
-    </div>
-    `;
-
-    // ================= SEND EMAIL =================
-    await sendEmail({
-      to: email,
-      subject: "Your OTP for Registration",
-      html: emailHtml
-    });
-
-    return res.json({
-      success: true,
-      message: "OTP sent successfully to your email"
-    });
-
-  } catch (err) {
-    console.error("sendOtp error:", err?.message || err);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to send OTP"
-    });
+async function issueOtp(purpose, email, name) {
+  const key = `${purpose}:${email}`;
+  const prev = otps.get(key);
+  if (prev && Date.now() - prev.sentAt < OTP_RESEND_MS) {
+    const wait = Math.ceil((OTP_RESEND_MS - (Date.now() - prev.sentAt)) / 1000);
+    fail(429, `Please wait ${wait}s before asking for another code`);
   }
-};
+  const otp = String(crypto.randomInt(100000, 1000000));
+  otps.set(key, { hash: hashOtp(otp), expires: Date.now() + OTP_TTL_MS, attempts: 0, sentAt: Date.now() });
 
+  const sent = await sendEmail({
+    to: email,
+    subject: purpose === "reset" ? `Reset your ${APP_NAME} password` : `Your ${APP_NAME} verification code`,
+    html: otpEmail(name || "there", otp),
+  });
 
-
-exports.verifyOtp = async (req, res) => {
-  try {
-    const { email, otp } = req.body;
-    if (!email) return res.status(400).json({ success: false, message: "E-mail required" });
-    if (!otp) return res.status(400).json({ success: false, message: "OTP required" });
-    const record = otpStore[email];
-    console.log(otpStore)
-    if (!record) return res.status(400).json({ success: false, message: "OTP not requested for this E-mail or expired" });
-
-    if (Date.now() > record.expires) {
-      delete otpStore[email];
-      return res.status(400).json({ success: false, message: "OTP expired" });
-    }
-
-    // increment attempts and possibly lock after too many tries
-    record.attempts = (record.attempts || 0) + 1;
-    if (record.attempts > 10) {
-      delete otpStore[email];
-      return res.status(429).json({ success: false, message: "Too many attempts. Request a new OTP." });
-    }
-
-    if (Number(otp) === Number(record.otp)) {
-      delete otpStore[email];
-      return res.json({ success: true, message: "OTP verified successfully" });
-    } else {
-      return res.status(400).json({ success: false, message: "Invalid OTP" });
-    }
-  } catch (err) {
-    console.error("verifyOtp error:", err?.message || err);
-    return res.status(500).json({ success: false, message: "Failed to verify OTP" });
+  // With email switched off in development, show the code in the server log
+  // and the response so the flow can still be tested.
+  const devMode = !emailEnabled && process.env.NODE_ENV !== "production";
+  if (devMode) console.log(`🔐 OTP for ${email} (${purpose}): ${otp}`);
+  if (!sent && !devMode) {
+    otps.delete(key);
+    fail(502, "We couldn't send the email. Please try again in a minute");
   }
-};
+  return devMode ? { devOtp: otp } : {};
+}
 
-// Register User
-exports.registerUser = async (req, res) => {
-  try {
-    const { name, email, number, password } = req.body;
-  
-    // Validation
-    if (!name) return res.status(400).json({ success: false, message: "Name is required" });
-    if (name.trim().length < 3) return res.status(400).json({ success: false, message: "Name must be at least 3 characters" });
-    if (name.trim().length > 30) return res.status(400).json({ success: false, message: "Name must be less than 30 characters" });
-    if (!/^[a-zA-Z\s]+$/.test(name)) return res.status(400).json({ success: false, message: "Name must contain only letters and spaces" });
-    if (!email) return res.status(400).json({ success: false, message: "E-mail is required" });
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ success: false, message: "Invalid E-mail format" });
-    if (!number) return res.status(400).json({ success: false, message: "Phone number is required" });
-    if (!/^\d{10}$/.test(number)) return res.status(400).json({ success: false, message: "Phone number must be 10 digits" });
-    if (!password) return res.status(400).json({ success: false, message: "Password is required" });
-    if (password.length < 8) return res.status(400).json({ success: false, message: "Password must be at least 8 characters" });
-
-    let userExists = await User.findOne({ email });
-    if (userExists) return res.status(429).json({ success: false, message: "User already exists with this E-mail" });
-
-    userExists = await User.findOne({ number });
-    if (userExists) return res.status(429).json({ success: false, message: "User already exists with this number" });
-
-    const user = await User.create({ name, email, number, password });
-
-    return res.status(201).json({
-      success: true,
-      _id: user._id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      token: generateToken(user._id),
-    });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: "Failed to register user" });
+function consumeOtp(purpose, email, otp) {
+  const key = `${purpose}:${email}`;
+  const rec = otps.get(key);
+  if (!rec || rec.expires < Date.now()) {
+    otps.delete(key);
+    fail(400, "That code has expired. Please request a new one");
   }
-};
+  rec.attempts += 1;
+  if (rec.attempts > 5) {
+    otps.delete(key);
+    fail(429, "Too many wrong attempts. Please request a new code");
+  }
+  if (rec.hash !== hashOtp(String(otp || "").trim())) fail(400, "That code isn't right");
+  otps.delete(key);
+}
 
-// Login User
-exports.loginUser = async (req, res) => {
-  console.log('hit aaya')
+// POST /api/auth/send-otp { name, email }
+exports.sendOtp = handle(async (req, res) => {
+  const name = checkName(req.body.name);
+  const email = normEmail(req.body.email);
+  if (!EMAIL_RE.test(email)) fail(400, "Please enter a valid email address");
+  if (await User.exists({ email })) fail(409, "An account with this email already exists. Try signing in");
+  const extra = await issueOtp("verify", email, name);
+  res.json({ success: true, message: `We've sent a 6-digit code to ${email}`, ...extra });
+});
+
+// POST /api/auth/verify-otp { email, otp } -> short-lived proof used by /register
+exports.verifyOtp = handle(async (req, res) => {
+  const email = normEmail(req.body.email);
+  consumeOtp("verify", email, req.body.otp);
+  const verificationToken = jwt.sign({ email, purpose: "verify" }, process.env.JWT_SECRET, { expiresIn: "30m" });
+  res.json({ success: true, message: "Email verified", verificationToken });
+});
+
+// POST /api/auth/register { name, email, number, password, verificationToken }
+exports.register = handle(async (req, res) => {
+  const name = checkName(req.body.name);
+  const email = normEmail(req.body.email);
+  const number = checkPhone(req.body.number);
+  const password = checkPassword(req.body.password);
+
+  let proof;
   try {
-    const { email, password } = req.body;
-// ================ VALIDATION =================
-    if (!email) return res.status(400).json({ success: false, message: "E-mail/Phone is required" });
-    if (!password) return res.status(400).json({ success: false, message: "Password is required" });
-    if (password.length < 8) return res.status(400).json({ success: false, message: "Password must be at least 8 characters" });
+    proof = jwt.verify(req.body.verificationToken || "", process.env.JWT_SECRET);
+  } catch {
+    fail(400, "Please verify your email first");
+  }
+  if (proof.purpose !== "verify" || proof.email !== email) fail(400, "Please verify your email first");
 
-    let user = await User.findOne({ email });
-    if (!user) user = await User.findOne({ number: email }); // allow login with phone or email in same field
+  if (await User.exists({ email })) fail(409, "An account with this email already exists");
+  if (await User.exists({ number })) fail(409, "That mobile number is already registered");
 
-    // For testing, we are using plain text password comparison. In production, use hashed passwords.
-    if (user && (password == user.password)) {
-      return res.json({
-        success: true,
-        _id: user._id,
-        name: user.name,
-        email: user.email,
-        number: user.number,
-        role: user.role,
-        token: generateToken(user._id),
-      });
-    } else {
-      return res.status(401).json({ success: false, message: "Invalid email/phone or password" });
+  const user = await User.create({ name, email, number, password });
+  res.status(201).json(session(user));
+});
+
+// POST /api/auth/login { email, password } - "email" may also be the phone number
+exports.login = handle(async (req, res) => {
+  const id = String(req.body.email || "").trim();
+  const { password } = req.body;
+  if (!id || !password) fail(400, "Please enter your email or phone and password");
+
+  const digits = id.replace(/\D/g, "");
+  const query = id.includes("@")
+    ? { email: { $in: [id, id.toLowerCase()] } }
+    : { number: Number(digits.slice(-10)) || -1 };
+  const user = await User.findOne(query).select("+password");
+
+  if (!user || !(await user.checkPassword(String(password)))) fail(401, "Incorrect email/phone or password");
+  if (user.isActive === false) fail(403, "This account has been disabled. Please contact us");
+
+  if (user.needsRehash()) {
+    // Setting the same string wouldn't count as a change, so hash it here.
+    user.password = await bcrypt.hash(String(password), 10);
+    await user.save();
+  }
+  res.json(session(user));
+});
+
+// POST /api/auth/forgot-password { email }
+exports.forgotPassword = handle(async (req, res) => {
+  const email = normEmail(req.body.email);
+  if (!EMAIL_RE.test(email)) fail(400, "Please enter a valid email address");
+  const user = await User.findOne({ email });
+  // Same answer whether or not the account exists, so emails can't be probed.
+  const extra = user ? await issueOtp("reset", email, user.name) : {};
+  res.json({ success: true, message: "If that email has an account, we've sent it a reset code", ...extra });
+});
+
+// POST /api/auth/reset-password { email, otp, password }
+exports.resetPassword = handle(async (req, res) => {
+  const email = normEmail(req.body.email);
+  const password = checkPassword(req.body.password);
+  consumeOtp("reset", email, req.body.otp);
+  const user = await User.findOne({ email });
+  if (!user) fail(400, "That code isn't right");
+  user.password = password;
+  await user.save();
+  res.json(session(user));
+});
+
+// GET /api/auth/profile
+exports.getProfile = handle(async (req, res) => {
+  res.json({ success: true, user: req.user.toPublic() });
+});
+
+// PUT /api/auth/profile { name, number }
+exports.updateProfile = handle(async (req, res) => {
+  const { user } = req;
+  if (req.body.name !== undefined) user.name = checkName(req.body.name);
+  if (req.body.number !== undefined) {
+    const number = checkPhone(req.body.number);
+    if (number !== user.number && (await User.exists({ number, _id: { $ne: user._id } }))) {
+      fail(409, "That mobile number is already registered");
     }
-  } catch (err) {
-    return res.status(500).json({ success: false, message: "Failed to login" });
+    user.number = number;
   }
-};
+  await user.save();
+  res.json({ success: true, user: user.toPublic() });
+});
 
-// Profile
-exports.getProfile = async (req, res) => {
-  // expects auth middleware to set req.user
-  if (!req.user) return res.status(401).json({ success: false, message: "Unauthorized" });
-  res.json({ success: true, user: req.user });
-};
+// PUT /api/auth/password { currentPassword, newPassword }
+exports.changePassword = handle(async (req, res) => {
+  const user = await User.findById(req.user._id).select("+password");
+  if (!(await user.checkPassword(String(req.body.currentPassword || "")))) fail(400, "Your current password is incorrect");
+  user.password = checkPassword(req.body.newPassword);
+  await user.save();
+  res.json({ success: true, message: "Password updated" });
+});

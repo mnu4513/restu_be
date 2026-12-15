@@ -67,6 +67,9 @@ const DELIVERY_STATUSES = [
 ];
 
 const PAYMENT_METHODS = ["cod", "online"];
+// How a cash-on-delivery customer paid at the door. Cash stays with the rider until
+// handed over; UPI goes straight to the restaurant's account.
+const COLLECTED_VIA = ["cash", "upi"];
 
 const PRICING = {
   deliveryFee: num(process.env.DELIVERY_FEE, 40),
@@ -100,6 +103,7 @@ module.exports = {
   ORDER_TRANSITIONS,
   DELIVERY_STATUSES,
   PAYMENT_METHODS,
+  COLLECTED_VIA,
   PRICING,
   LOYALTY,
   CANCEL_WINDOW_MINUTES,

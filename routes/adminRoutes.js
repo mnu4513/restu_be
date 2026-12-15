@@ -1,5 +1,6 @@
 const router = require("express").Router();
 const c = require("../controllers/adminController");
+const cash = require("../controllers/cashController");
 const { protect, admin } = require("../middleware/authMiddleware");
 
 router.use(protect, admin);
@@ -11,5 +12,10 @@ router.post("/users/:id/points", c.adjustUserPoints);
 router.get("/orders", c.getOrders);
 router.put("/orders/:id/status", c.updateStatus);
 router.put("/orders/:id/assign-delivery", c.assignDelivery);
+router.get("/cash", cash.getSummary);
+router.get("/cash/:riderId", cash.getRider);
+router.post("/cash/:riderId/handover", cash.recordHandover);
+router.delete("/cash/handovers/:id", cash.undoHandover);
+router.put("/cash/orders/:id/collected-via", cash.setCollectedVia);
 
 module.exports = router;

@@ -39,4 +39,10 @@ function emitOrderRemoved(riderId, orderId) {
   io.to(`user:${riderId}`).emit("orderRemoved", { _id: orderId.toString() });
 }
 
-module.exports = { initSocket, emitOrderUpdate, emitOrderRemoved };
+// A rider's cash balance changed (a handover was recorded or undone).
+function emitCashUpdate(riderId) {
+  if (!io || !riderId) return;
+  io.to(["admins", `user:${riderId}`]).emit("cashUpdated", { rider: riderId.toString() });
+}
+
+module.exports = { initSocket, emitOrderUpdate, emitOrderRemoved, emitCashUpdate };

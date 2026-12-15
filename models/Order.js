@@ -1,5 +1,5 @@
 const mongoose = require("mongoose");
-const { ORDER_STATUSES, DELIVERY_STATUSES, PAYMENT_METHODS } = require("../config/constants");
+const { ORDER_STATUSES, DELIVERY_STATUSES, PAYMENT_METHODS, COLLECTED_VIA } = require("../config/constants");
 
 // Each item keeps a copy of its name, price and picture at the time of the order,
 // so past orders and invoices stay correct after the menu changes.
@@ -72,11 +72,20 @@ const orderSchema = new mongoose.Schema(
       refundId: String,
       refundedAt: Date,
     },
+
+    // Cash on delivery: how the customer paid at the door. Orders delivered before
+    // this was recorded have none and count as cash.
+    cashCollectedVia: { type: String, enum: COLLECTED_VIA },
+    // Set when the rider hands the cash to the restaurant. A delivered order paid
+    // in cash with no handover is cash the rider still holds.
+    cashHandover: { type: mongoose.Schema.Types.ObjectId, ref: "CashHandover", default: null },
+    cashHandedOverAt: { type: Date, default: null },
   },
   { timestamps: true }
 );
 
 orderSchema.index({ createdAt: -1 });
+orderSchema.index({ deliveryPerson: 1, paymentMethod: 1, deliveryStatus: 1, cashHandover: 1 });
 // A Razorpay order can create one of our orders, never two.
 orderSchema.index(
   { "paymentInfo.orderId": 1 },

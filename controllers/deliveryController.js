@@ -3,6 +3,8 @@ const { handle, fail, isObjectId } = require("../utils/http");
 const { loadOrder, POPULATE, notifyStatusChange } = require("../services/orderService");
 const loyalty = require("../services/loyalty");
 const { emitOrderUpdate } = require("../socket");
+const CashHandover = require("../models/CashHandover");
+const { heldByRider, collectedVia } = require("../services/cash");
 
 const ACTIVE = ["Assigned", "Accepted", "Picked Up", "Out for Delivery"];
 
@@ -28,7 +30,7 @@ exports.getDashboard = handle(async (req, res) => {
   startOfDay.setHours(0, 0, 0, 0);
   const rider = req.user._id;
 
-  const [active, deliveredToday, deliveredAll, codToday] = await Promise.all([
+  const [active, deliveredToday, deliveredAll, codToday, held, lastHandover] = await Promise.all([
     Order.find({ deliveryPerson: rider, deliveryStatus: { $in: ACTIVE }, status: { $ne: "Cancelled" } })
       .populate(POPULATE)
       .sort({ deliveryAssignedAt: 1 }),
@@ -36,9 +38,12 @@ exports.getDashboard = handle(async (req, res) => {
     Order.countDocuments({ deliveryPerson: rider, deliveryStatus: "Delivered" }),
     Order.aggregate([
       { $match: { deliveryPerson: rider, deliveryStatus: "Delivered", paymentMethod: "cod", deliveryDeliveredAt: { $gte: startOfDay } } },
-      { $group: { _id: null, total: { $sum: "$totalPrice" } } },
+      { $group: { _id: { $eq: ["$cashCollectedVia", "upi"] }, total: { $sum: "$totalPrice" } } },
     ]),
+    heldByRider(rider),
+    CashHandover.findOne({ rider }).sort({ createdAt: -1 }).select("amount createdAt"),
   ]);
+  const inHand = held.get(rider.toString());
 
   const count = (s) => active.filter((o) => o.deliveryStatus === s).length;
   res.json({
@@ -49,7 +54,12 @@ exports.getDashboard = handle(async (req, res) => {
       deliveredToday,
       deliveredAll,
       cashToCollect: active.filter((o) => o.paymentMethod === "cod").reduce((s, o) => s + o.totalPrice, 0),
-      cashCollectedToday: codToday[0]?.total || 0,
+      cashCollectedToday: codToday.find((r) => !r._id)?.total || 0,
+      upiCollectedToday: codToday.find((r) => r._id)?.total || 0,
+      // Collected but not yet handed to the restaurant.
+      cashInHand: inHand?.amount || 0,
+      cashInHandOrders: inHand?.orders || 0,
+      lastHandover: lastHandover ? { amount: lastHandover.amount, at: lastHandover.createdAt } : null,
     },
     active,
   });
@@ -116,8 +126,16 @@ exports.updateStatus = handle(async (req, res) => {
   if (status === "Delivered") {
     order.deliveryDeliveredAt = new Date();
     order.status = "Delivered";
-    if (order.paymentMethod === "cod") order.paymentInfo = { ...order.paymentInfo, status: "Paid" };
+    let note;
+    if (order.paymentMethod === "cod") {
+      order.paymentInfo = { ...order.paymentInfo, status: "Paid" };
+      order.cashCollectedVia = collectedVia(req.body.collectedVia);
+      note = order.cashCollectedVia === "upi" ? "Customer paid by UPI" : "Customer paid in cash";
+    }
     customerUpdate = true;
+    order.history.push({ status, by: "delivery", note });
+    await saveAndBroadcast(order, res, `Marked as ${status.toLowerCase()}`, { notifyCustomer: customerUpdate });
+    return;
   }
   order.history.push({ status, by: "delivery" });
   await saveAndBroadcast(order, res, `Marked as ${status.toLowerCase()}`, { notifyCustomer: customerUpdate });

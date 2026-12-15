@@ -7,6 +7,7 @@ const { loadOrder, POPULATE, notifyStatusChange } = require("../services/orderSe
 const { emitOrderUpdate, emitOrderRemoved } = require("../socket");
 const { refundIfPaid } = require("../services/payments");
 const loyalty = require("../services/loyalty");
+const { heldByRider, collectedVia } = require("../services/cash");
 
 const startOfDay = (d = new Date()) => {
   const x = new Date(d);
@@ -21,7 +22,7 @@ exports.getStats = handle(async (_req, res) => {
   const monthAgo = new Date(today.getTime() - 29 * 86400000);
   const live = { status: { $ne: "Cancelled" } };
 
-  const [todayAgg, byStatus, daily, topItems, customers, riders, menuCounts, recent] = await Promise.all([
+  const [todayAgg, byStatus, daily, topItems, customers, riders, menuCounts, recent, held] = await Promise.all([
     Order.aggregate([
       { $match: { ...live, createdAt: { $gte: today } } },
       { $group: { _id: null, revenue: { $sum: "$totalPrice" }, orders: { $sum: 1 } } },
@@ -65,7 +66,9 @@ exports.getStats = handle(async (_req, res) => {
       },
     ]),
     Order.find().populate(POPULATE).sort({ createdAt: -1 }).limit(6),
+    heldByRider(),
   ]);
+  const holding = [...held.values()];
 
   // Fill in days with no orders so the chart has all 7 days.
   const series = [];
@@ -90,6 +93,13 @@ exports.getStats = handle(async (_req, res) => {
     riders,
     menu: Object.fromEntries(menuCounts.map((m) => [m._id, { total: m.total, unavailable: m.unavailable }])),
     recent,
+    // Cash-on-delivery money riders collected but haven't handed over yet.
+    cashWithRiders: {
+      amount: Math.round(holding.reduce((s, h) => s + h.amount, 0) * 100) / 100,
+      riders: holding.length,
+      orders: holding.reduce((s, h) => s + h.orders, 0),
+      oldestAt: holding.reduce((m, h) => (!m || (h.oldestAt && h.oldestAt < m) ? h.oldestAt : m), null),
+    },
   });
 });
 
@@ -192,12 +202,17 @@ exports.updateStatus = handle(async (req, res) => {
   }
 
   order.status = status;
-  order.history.push({ status, by: "admin" });
+  let note;
   if (status === "Delivered") {
     order.deliveryDeliveredAt = order.deliveryDeliveredAt || new Date();
     if (order.deliveryPerson) order.deliveryStatus = "Delivered";
-    if (order.paymentMethod === "cod") order.paymentInfo = { ...order.paymentInfo, status: "Paid" };
+    if (order.paymentMethod === "cod") {
+      order.paymentInfo = { ...order.paymentInfo, status: "Paid" };
+      order.cashCollectedVia = collectedVia(req.body.collectedVia);
+      note = order.cashCollectedVia === "upi" ? "Customer paid by UPI" : "Customer paid in cash";
+    }
   }
+  order.history.push({ status, by: "admin", note });
   if (status === "Cancelled") await refundIfPaid(order, "admin");
   const rider = order.deliveryPerson?._id;
   await order.save();

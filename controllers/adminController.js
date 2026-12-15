@@ -7,7 +7,8 @@ const { loadOrder, POPULATE, notifyStatusChange } = require("../services/orderSe
 const { emitOrderUpdate, emitOrderRemoved } = require("../socket");
 const { refundIfPaid } = require("../services/payments");
 const loyalty = require("../services/loyalty");
-const { heldByRider, collectedVia } = require("../services/cash");
+const { heldByRider, collectedVia, upiToCheck } = require("../services/cash");
+const upi = require("../services/upi");
 
 const startOfDay = (d = new Date()) => {
   const x = new Date(d);
@@ -22,7 +23,7 @@ exports.getStats = handle(async (_req, res) => {
   const monthAgo = new Date(today.getTime() - 29 * 86400000);
   const live = { status: { $ne: "Cancelled" } };
 
-  const [todayAgg, byStatus, daily, topItems, customers, riders, menuCounts, recent, held] = await Promise.all([
+  const [todayAgg, byStatus, daily, topItems, customers, riders, menuCounts, recent, held, unchecked] = await Promise.all([
     Order.aggregate([
       { $match: { ...live, createdAt: { $gte: today } } },
       { $group: { _id: null, revenue: { $sum: "$totalPrice" }, orders: { $sum: 1 } } },
@@ -67,6 +68,7 @@ exports.getStats = handle(async (_req, res) => {
     ]),
     Order.find().populate(POPULATE).sort({ createdAt: -1 }).limit(6),
     heldByRider(),
+    Order.aggregate([{ $match: upiToCheck() }, { $group: { _id: null, amount: { $sum: "$totalPrice" }, orders: { $sum: 1 } } }]),
   ]);
   const holding = [...held.values()];
 
@@ -100,6 +102,8 @@ exports.getStats = handle(async (_req, res) => {
       orders: holding.reduce((s, h) => s + h.orders, 0),
       oldestAt: holding.reduce((m, h) => (!m || (h.oldestAt && h.oldestAt < m) ? h.oldestAt : m), null),
     },
+    // Paid to the restaurant's own UPI ID and not yet checked against the bank.
+    upiToCheck: { amount: Math.round((unchecked[0]?.amount || 0) * 100) / 100, orders: unchecked[0]?.orders || 0 },
   });
 });
 
@@ -207,10 +211,22 @@ exports.updateStatus = handle(async (req, res) => {
     order.deliveryDeliveredAt = order.deliveryDeliveredAt || new Date();
     if (order.deliveryPerson) order.deliveryStatus = "Delivered";
     if (order.paymentMethod === "cod") {
-      order.paymentInfo = { ...order.paymentInfo, status: "Paid" };
-      order.cashCollectedVia = collectedVia(req.body.collectedVia);
-      note = order.cashCollectedVia === "upi" ? "Customer paid by UPI" : "Customer paid in cash";
+      order.set("paymentInfo.status", "Paid");
+      if (await upi.checkUpi(order)) {
+        order.cashCollectedVia = "upi";
+        note = "Customer paid by UPI, confirmed by Razorpay";
+      } else {
+        order.cashCollectedVia = collectedVia(req.body.collectedVia);
+        // An admin saying "UPI" has seen the money arrive.
+        if (order.cashCollectedVia === "upi") order.upiPayment = { via: "admin", status: "verified", checkedBy: req.user._id, checkedAt: new Date(), paidAt: new Date() };
+        note = order.cashCollectedVia === "upi" ? "Customer paid by UPI" : "Customer paid in cash";
+        await upi.closeRequest(order.upiRequest);
+      }
     }
+  }
+  // A customer who already paid the rider's QR gets refunded below like an online order.
+  if (status === "Cancelled" && order.paymentMethod === "cod") {
+    if (!(await upi.checkUpi(order))) await upi.closeRequest(order.upiRequest);
   }
   order.history.push({ status, by: "admin", note });
   if (status === "Cancelled") await refundIfPaid(order, "admin");

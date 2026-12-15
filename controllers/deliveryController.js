@@ -4,7 +4,8 @@ const { loadOrder, POPULATE, notifyStatusChange } = require("../services/orderSe
 const loyalty = require("../services/loyalty");
 const { emitOrderUpdate } = require("../socket");
 const CashHandover = require("../models/CashHandover");
-const { heldByRider, collectedVia } = require("../services/cash");
+const { heldByRider, collectedVia, upiToCheck } = require("../services/cash");
+const upi = require("../services/upi");
 
 const ACTIVE = ["Assigned", "Accepted", "Picked Up", "Out for Delivery"];
 
@@ -30,7 +31,7 @@ exports.getDashboard = handle(async (req, res) => {
   startOfDay.setHours(0, 0, 0, 0);
   const rider = req.user._id;
 
-  const [active, deliveredToday, deliveredAll, codToday, held, lastHandover] = await Promise.all([
+  const [active, deliveredToday, deliveredAll, codToday, held, lastHandover, unchecked] = await Promise.all([
     Order.find({ deliveryPerson: rider, deliveryStatus: { $in: ACTIVE }, status: { $ne: "Cancelled" } })
       .populate(POPULATE)
       .sort({ deliveryAssignedAt: 1 }),
@@ -42,6 +43,7 @@ exports.getDashboard = handle(async (req, res) => {
     ]),
     heldByRider(rider),
     CashHandover.findOne({ rider }).sort({ createdAt: -1 }).select("amount createdAt"),
+    Order.aggregate([{ $match: upiToCheck(rider) }, { $group: { _id: null, amount: { $sum: "$totalPrice" }, orders: { $sum: 1 } } }]),
   ]);
   const inHand = held.get(rider.toString());
 
@@ -60,6 +62,9 @@ exports.getDashboard = handle(async (req, res) => {
       cashInHand: inHand?.amount || 0,
       cashInHandOrders: inHand?.orders || 0,
       lastHandover: lastHandover ? { amount: lastHandover.amount, at: lastHandover.createdAt } : null,
+      // Paid to the restaurant's own UPI ID; the restaurant hasn't checked them yet.
+      upiToCheck: Math.round((unchecked[0]?.amount || 0) * 100) / 100,
+      upiToCheckOrders: unchecked[0]?.orders || 0,
     },
     active,
   });
@@ -101,6 +106,63 @@ exports.reject = handle(async (req, res) => {
   await saveAndBroadcast(order, res, "Delivery declined");
 });
 
+// How a cash-on-delivery customer paid. A payment Razorpay confirmed always wins, so
+// a QR payment counts even if the rider picked something else. "UPI" without one
+// needs the UPI reference, and the restaurant checks it.
+async function recordCollection(order, { collectedVia: picked, upiRef }) {
+  if (await upi.checkUpi(order)) {
+    order.cashCollectedVia = "upi";
+    return "Customer paid by UPI, confirmed by Razorpay";
+  }
+  let note;
+  if (collectedVia(picked) === "upi") {
+    if (!upiRef) {
+      fail(400, "Razorpay hasn't confirmed a UPI payment for this order. Wait for the QR payment, or enter the UPI reference if they paid the restaurant's UPI ID");
+    }
+    const reference = await upi.directReference(Order, order, upiRef);
+    order.cashCollectedVia = "upi";
+    order.upiPayment = { via: "direct", status: "pending", reference, paidAt: new Date() };
+    note = `Customer paid by UPI to the restaurant (UPI ref ${reference}). Restaurant to check`;
+  } else {
+    order.cashCollectedVia = "cash";
+    note = "Customer paid in cash";
+  }
+  // The QR and link must not take money for an order that is settled another way.
+  await upi.closeRequest(order.upiRequest);
+  return note;
+}
+
+const collectable = (order) => {
+  if (order.paymentMethod !== "cod") fail(400, "This order was already paid online");
+  if (order.status === "Cancelled") fail(400, "This order was cancelled");
+  if (order.deliveryStatus === "Delivered") fail(400, "This order is already delivered");
+  if (!["Picked Up", "Out for Delivery"].includes(order.deliveryStatus)) fail(400, "Pick up the order first");
+};
+
+// POST /api/delivery/orders/:id/upi -> the UPI QR (and link) for the customer to pay
+exports.requestUpi = handle(async (req, res) => {
+  const order = await ownOrder(req);
+  collectable(order);
+  if (await upi.checkUpi(order)) {
+    await order.save();
+    emitOrderUpdate(await loadOrder(order._id));
+    return res.json({ success: true, paid: true, upi: upi.plain(order.upiRequest) });
+  }
+  res.json({ success: true, paid: false, upi: await upi.requestUpi(order) });
+});
+
+// GET /api/delivery/orders/:id/upi -> has the customer paid yet?
+exports.checkUpi = handle(async (req, res) => {
+  const order = await ownOrder(req);
+  const before = upi.isVerified(order);
+  const paid = await upi.checkUpi(order);
+  if (paid && !before) {
+    await order.save();
+    emitOrderUpdate(await loadOrder(order._id));
+  }
+  res.json({ success: true, paid, upi: upi.plain(order.upiRequest), reference: paid ? order.upiPayment.reference : null });
+});
+
 const NEXT = { Accepted: "Picked Up", "Picked Up": "Out for Delivery", "Out for Delivery": "Delivered" };
 
 // PUT /api/delivery/orders/:id/status { status }
@@ -128,9 +190,8 @@ exports.updateStatus = handle(async (req, res) => {
     order.status = "Delivered";
     let note;
     if (order.paymentMethod === "cod") {
-      order.paymentInfo = { ...order.paymentInfo, status: "Paid" };
-      order.cashCollectedVia = collectedVia(req.body.collectedVia);
-      note = order.cashCollectedVia === "upi" ? "Customer paid by UPI" : "Customer paid in cash";
+      note = await recordCollection(order, req.body);
+      order.set("paymentInfo.status", "Paid");
     }
     customerUpdate = true;
     order.history.push({ status, by: "delivery", note });

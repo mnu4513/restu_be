@@ -2,7 +2,8 @@ const Order = require("../models/Order");
 const User = require("../models/User");
 const CashHandover = require("../models/CashHandover");
 const { handle, fail, isObjectId } = require("../utils/http");
-const { withRider, onTheWay, heldByRider, toId, collectedVia } = require("../services/cash");
+const { withRider, onTheWay, heldByRider, upiToCheck, toId, collectedVia } = require("../services/cash");
+const upi = require("../services/upi");
 const { emitCashUpdate, emitOrderUpdate } = require("../socket");
 const { loadOrder } = require("../services/orderService");
 
@@ -17,7 +18,7 @@ const byRider = (rows) => new Map(rows.map((r) => [r._id.toString(), r]));
 // GET /api/admin/cash -> every rider's cash position
 exports.getSummary = handle(async (_req, res) => {
   const today = startOfDay();
-  const [held, coming, collected, handed, last, riders] = await Promise.all([
+  const [held, coming, collected, handed, last, riders, unchecked] = await Promise.all([
     heldByRider(),
     Order.aggregate([{ $match: onTheWay() }, { $group: { _id: "$deliveryPerson", amount: { $sum: "$totalPrice" }, orders: { $sum: 1 } } }]),
     Order.aggregate([
@@ -33,7 +34,9 @@ exports.getSummary = handle(async (_req, res) => {
     CashHandover.aggregate([{ $match: { createdAt: { $gte: today } } }, { $group: { _id: "$rider", amount: { $sum: "$amount" } } }]),
     CashHandover.aggregate([{ $sort: { createdAt: -1 } }, { $group: { _id: "$rider", amount: { $first: "$amount" }, at: { $first: "$createdAt" } } }]),
     User.find({ role: "delivery" }).select("name number isActive role"),
+    Order.aggregate([{ $match: upiToCheck() }, { $group: { _id: "$deliveryPerson", amount: { $sum: "$totalPrice" }, orders: { $sum: 1 } } }]),
   ]);
+  const uncheckedBy = byRider(unchecked);
   const comingBy = byRider(coming);
   const collectedBy = byRider(collected);
   const handedBy = byRider(handed);
@@ -41,7 +44,7 @@ exports.getSummary = handle(async (_req, res) => {
 
   // Someone whose rider role was removed can still be holding cash; keep them listed.
   const known = new Set(riders.map((r) => r._id.toString()));
-  const missing = [...held.keys()].filter((id) => !known.has(id));
+  const missing = [...new Set([...held.keys(), ...uncheckedBy.keys()])].filter((id) => !known.has(id));
   if (missing.length) riders.push(...(await User.find({ _id: { $in: missing } }).select("name number isActive role")));
 
   const list = riders
@@ -63,9 +66,11 @@ exports.getSummary = handle(async (_req, res) => {
         upiToday: round2(collectedBy.get(id)?.upi || 0),
         handedOverToday: round2(handedBy.get(id)?.amount || 0),
         lastHandover: lastBy.get(id) ? { amount: lastBy.get(id).amount, at: lastBy.get(id).at } : null,
+        upiToCheck: round2(uncheckedBy.get(id)?.amount || 0),
+        upiToCheckOrders: uncheckedBy.get(id)?.orders || 0,
       };
     })
-    .sort((a, b) => b.inHand - a.inHand || b.onTheWay - a.onTheWay || a.name.localeCompare(b.name));
+    .sort((a, b) => b.inHand - a.inHand || b.upiToCheck - a.upiToCheck || b.onTheWay - a.onTheWay || a.name.localeCompare(b.name));
 
   const sum = (k) => round2(list.reduce((s, r) => s + r[k], 0));
   res.json({
@@ -77,6 +82,8 @@ exports.getSummary = handle(async (_req, res) => {
       collectedToday: sum("collectedToday"),
       upiToday: sum("upiToday"),
       handedOverToday: sum("handedOverToday"),
+      upiToCheck: sum("upiToCheck"),
+      upiToCheckOrders: list.reduce((s, r) => s + r.upiToCheckOrders, 0),
     },
     riders: list,
   });
@@ -95,18 +102,20 @@ const pendingOrders = (riderId) =>
     .populate("user", "name")
     .sort({ deliveryDeliveredAt: 1 });
 
-// UPI payments from the last week, for the admin to match against the bank statement.
+// UPI payments still to check (however old), plus the last week's confirmed ones.
 const upiOrders = (riderId) =>
   Order.find({
     paymentMethod: "cod",
     deliveryStatus: "Delivered",
     deliveryPerson: toId(riderId),
     cashCollectedVia: "upi",
-    deliveryDeliveredAt: { $gte: new Date(Date.now() - 7 * 86400000) },
+    $or: [{ "upiPayment.status": { $ne: "verified" } }, { deliveryDeliveredAt: { $gte: new Date(Date.now() - 7 * 86400000) } }],
   })
-    .select("totalPrice deliveryDeliveredAt user")
+    .select("totalPrice deliveryDeliveredAt user upiPayment")
     .populate("user", "name")
-    .sort({ deliveryDeliveredAt: -1 });
+    .populate("upiPayment.checkedBy", "name")
+    .sort({ deliveryDeliveredAt: -1 })
+    .limit(200);
 
 const handoverHistory = (riderId) =>
   CashHandover.find({ rider: riderId }).populate("receivedBy", "name").sort({ createdAt: -1 }).limit(30);
@@ -114,8 +123,8 @@ const handoverHistory = (riderId) =>
 // GET /api/admin/cash/:riderId -> cash orders not yet handed over, and past handovers
 exports.getRider = handle(async (req, res) => {
   const rider = await findRider(req.params.riderId);
-  const [orders, upi, handovers] = await Promise.all([pendingOrders(rider._id), upiOrders(rider._id), handoverHistory(rider._id)]);
-  res.json({ success: true, rider, orders, upi, handovers });
+  const [orders, upiList, handovers] = await Promise.all([pendingOrders(rider._id), upiOrders(rider._id), handoverHistory(rider._id)]);
+  res.json({ success: true, rider, orders, upi: upiList, handovers });
 });
 
 // POST /api/admin/cash/:riderId/handover { orderIds, note } -> the admin received cash for these orders
@@ -150,14 +159,14 @@ exports.recordHandover = handle(async (req, res) => {
   }
 
   emitCashUpdate(rider._id);
-  const [orders, upi, handovers] = await Promise.all([pendingOrders(rider._id), upiOrders(rider._id), handoverHistory(rider._id)]);
+  const [orders, upiList, handovers] = await Promise.all([pendingOrders(rider._id), upiOrders(rider._id), handoverHistory(rider._id)]);
   res.status(201).json({
     success: true,
     message: claimed.length < ids.length ? `Recorded ${claimed.length} of ${ids.length} orders. The rest were already settled or paid by UPI` : "Cash received",
     handover,
     rider,
     orders,
-    upi,
+    upi: upiList,
     handovers,
   });
 });
@@ -171,8 +180,8 @@ exports.undoHandover = handle(async (req, res) => {
   await handover.deleteOne();
 
   emitCashUpdate(handover.rider);
-  const [rider, orders, upi, handovers] = await Promise.all([findRider(handover.rider.toString()), pendingOrders(handover.rider), upiOrders(handover.rider), handoverHistory(handover.rider)]);
-  res.json({ success: true, message: "Handover undone. That cash is back with the rider", rider, orders, upi, handovers });
+  const [rider, orders, upiList, handovers] = await Promise.all([findRider(handover.rider.toString()), pendingOrders(handover.rider), upiOrders(handover.rider), handoverHistory(handover.rider)]);
+  res.json({ success: true, message: "Handover undone. That cash is back with the rider", rider, orders, upi: upiList, handovers });
 });
 
 // PUT /api/admin/cash/orders/:id/collected-via { collectedVia: "cash" | "upi" }
@@ -185,14 +194,54 @@ exports.setCollectedVia = handle(async (req, res) => {
   if (order.paymentMethod !== "cod" || order.deliveryStatus !== "Delivered") fail(400, "Only delivered cash-on-delivery orders have a payment mode");
   if (order.cashHandover) fail(400, "This cash was already handed over. Undo that handover first");
   const via = collectedVia(req.body.collectedVia);
+  if (via === "cash" && order.upiPayment?.via === "razorpay" && upi.isVerified(order)) {
+    fail(400, "Razorpay confirmed this UPI payment, so the money is already in your account");
+  }
   if ((order.cashCollectedVia || "cash") !== via) {
     order.cashCollectedVia = via;
+    if (via === "upi") order.upiPayment = { via: "admin", status: "verified", checkedBy: req.user._id, checkedAt: new Date(), paidAt: order.deliveryDeliveredAt };
+    else if (order.upiPayment?.via) order.upiPayment = { ...order.upiPayment.toObject(), status: "rejected", checkedBy: req.user._id, checkedAt: new Date() };
     order.history.push({ status: via === "upi" ? "Marked as paid by UPI" : "Marked as paid in cash", by: "admin" });
     await order.save();
     emitOrderUpdate(await loadOrder(order._id));
     emitCashUpdate(order.deliveryPerson);
   }
   const riderId = order.deliveryPerson;
-  const [rider, orders, upi, handovers] = await Promise.all([riderId && findRider(riderId.toString()), riderId ? pendingOrders(riderId) : [], riderId ? upiOrders(riderId) : [], riderId ? handoverHistory(riderId) : []]);
-  res.json({ success: true, message: via === "upi" ? "Marked as paid by UPI" : "Moved to the rider's cash", rider, orders, upi, handovers });
+  const [rider, orders, upiList, handovers] = await Promise.all([riderId && findRider(riderId.toString()), riderId ? pendingOrders(riderId) : [], riderId ? upiOrders(riderId) : [], riderId ? handoverHistory(riderId) : []]);
+  res.json({ success: true, message: via === "upi" ? "Marked as paid by UPI" : "Moved to the rider's cash", rider, orders, upi: upiList, handovers });
+});
+
+// PUT /api/admin/cash/orders/:id/upi-check { received: true | false }
+// The admin checked a UPI payment against the bank statement. Not received means
+// the rider owes that money in cash.
+exports.checkUpiPayment = handle(async (req, res) => {
+  if (!isObjectId(req.params.id)) fail(404, "Order not found");
+  if (typeof req.body.received !== "boolean") fail(400, "Say whether the payment was received");
+  const order = await Order.findById(req.params.id);
+  if (!order) fail(404, "Order not found");
+  if (order.paymentMethod !== "cod" || order.deliveryStatus !== "Delivered" || order.cashCollectedVia !== "upi") {
+    fail(400, "This order isn't a delivered UPI payment");
+  }
+  if (upi.isVerified(order)) fail(400, "This UPI payment is already confirmed");
+
+  let message;
+  if (await upi.checkUpi(order)) {
+    message = "Razorpay confirms this payment";
+  } else if (req.body.received) {
+    order.upiPayment = { ...(order.upiPayment?.toObject?.() || {}), via: order.upiPayment?.via || "direct", status: "verified", checkedBy: req.user._id, checkedAt: new Date() };
+    order.history.push({ status: order.status, by: "admin", note: "UPI payment found in the restaurant's account" });
+    message = "Marked as received";
+  } else {
+    order.cashCollectedVia = "cash";
+    order.upiPayment = { ...(order.upiPayment?.toObject?.() || {}), via: order.upiPayment?.via || "direct", status: "rejected", checkedBy: req.user._id, checkedAt: new Date() };
+    order.history.push({ status: order.status, by: "admin", note: "UPI payment not found in the restaurant's account. Moved to the rider's cash" });
+    message = "Not received: the rider now owes this in cash";
+  }
+  await order.save();
+  emitOrderUpdate(await loadOrder(order._id));
+  emitCashUpdate(order.deliveryPerson);
+
+  const riderId = order.deliveryPerson;
+  const [rider, orders, upiList, handovers] = await Promise.all([riderId && findRider(riderId.toString()), riderId ? pendingOrders(riderId) : [], riderId ? upiOrders(riderId) : [], riderId ? handoverHistory(riderId) : []]);
+  res.json({ success: true, message, rider, orders, upi: upiList, handovers });
 });

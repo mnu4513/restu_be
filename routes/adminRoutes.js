@@ -17,5 +17,6 @@ router.get("/cash/:riderId", cash.getRider);
 router.post("/cash/:riderId/handover", cash.recordHandover);
 router.delete("/cash/handovers/:id", cash.undoHandover);
 router.put("/cash/orders/:id/collected-via", cash.setCollectedVia);
+router.put("/cash/orders/:id/upi-check", cash.checkUpiPayment);
 
 module.exports = router;

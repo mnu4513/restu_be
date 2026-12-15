@@ -80,6 +80,33 @@ const orderSchema = new mongoose.Schema(
     // in cash with no handover is cash the rider still holds.
     cashHandover: { type: mongoose.Schema.Types.ObjectId, ref: "CashHandover", default: null },
     cashHandedOverAt: { type: Date, default: null },
+
+    // Cash on delivery paid by UPI: how we know the money arrived.
+    //  via "razorpay": the customer scanned the rider's Razorpay QR or paid the link;
+    //                  Razorpay confirmed it, so it is verified.
+    //  via "direct":   paid to the restaurant's own UPI ID. The rider records the
+    //                  UPI reference (UTR) and the admin checks it against the bank.
+    //  via "admin":    an admin marked it paid by UPI, so it counts as checked.
+    // status "pending" means the admin still has to check it; "rejected" means the
+    // admin found no such payment, so the order moved to the rider's cash. UPI orders
+    // from before this was added have no status and are treated as pending.
+    upiPayment: {
+      via: { type: String, enum: ["razorpay", "direct", "admin"] },
+      status: { type: String, enum: ["verified", "pending", "rejected"] },
+      reference: String, // Razorpay payment id, or the customer's UPI reference
+      paidAt: Date,
+      checkedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      checkedAt: Date,
+    },
+    // The Razorpay QR code and payment link a rider shows at the door.
+    upiRequest: {
+      qrId: String,
+      qrImage: String,
+      linkId: String,
+      linkUrl: String,
+      amount: Number,
+      expiresAt: Date,
+    },
   },
   { timestamps: true }
 );
@@ -91,5 +118,12 @@ orderSchema.index(
   { "paymentInfo.orderId": 1 },
   { unique: true, partialFilterExpression: { "paymentInfo.orderId": { $type: "string" } } }
 );
+
+// One UPI payment can only settle one order.
+orderSchema.index(
+  { "upiPayment.reference": 1 },
+  { unique: true, partialFilterExpression: { "upiPayment.reference": { $type: "string" } } }
+);
+orderSchema.index({ cashCollectedVia: 1, "upiPayment.status": 1, deliveryDeliveredAt: -1 });
 
 module.exports = mongoose.model("Order", orderSchema);

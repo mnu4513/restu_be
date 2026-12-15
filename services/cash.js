@@ -15,6 +15,17 @@ const withRider = (rider) => ({
   cashHandover: null,
 });
 
+// Delivered orders paid by UPI that nobody has confirmed yet: paid to the
+// restaurant's own UPI ID (or recorded before UPI checks existed). Razorpay QR
+// payments and ones an admin marked are already verified.
+const upiToCheck = (rider) => ({
+  paymentMethod: "cod",
+  deliveryStatus: "Delivered",
+  deliveryPerson: rider ? toId(rider) : { $ne: null },
+  cashCollectedVia: "upi",
+  "upiPayment.status": { $ne: "verified" },
+});
+
 // Reads the payment choice from a request; anything unclear counts as cash, so
 // money is never silently left off a rider's balance.
 const collectedVia = (value) => (value === "upi" ? "upi" : "cash");
@@ -36,4 +47,4 @@ async function heldByRider(rider) {
   return new Map(rows.map((r) => [r._id.toString(), { amount: Math.round(r.amount * 100) / 100, orders: r.orders, oldestAt: r.oldestAt }]));
 }
 
-module.exports = { withRider, onTheWay, heldByRider, toId, collectedVia };
+module.exports = { withRider, onTheWay, heldByRider, upiToCheck, toId, collectedVia };

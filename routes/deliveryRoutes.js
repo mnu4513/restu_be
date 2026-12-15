@@ -9,5 +9,7 @@ router.get("/orders/:id", c.getOrder);
 router.put("/orders/:id/accept", c.accept);
 router.put("/orders/:id/reject", c.reject);
 router.put("/orders/:id/status", c.updateStatus);
+router.post("/orders/:id/upi", c.requestUpi);
+router.get("/orders/:id/upi", c.checkUpi);
 
 module.exports = router;

@@ -7,8 +7,12 @@ const razorpay =
 
 const toPaise = (rupees) => Math.round(rupees * 100);
 
+// Online orders, and cash-on-delivery orders the customer paid with the rider's
+// Razorpay UPI QR (their payment id is on the order too).
 const wasPaidOnline = (order) =>
-  order.paymentMethod !== "cod" && order.paymentInfo?.status === "Paid" && !!order.paymentInfo?.paymentId;
+  (order.paymentMethod !== "cod" || order.upiPayment?.via === "razorpay") &&
+  order.paymentInfo?.status === "Paid" &&
+  !!order.paymentInfo?.paymentId;
 
 // Refunds a cancelled online order in full and records the result on the
 // order (the caller saves it). Never throws: a refund problem must not stop the

@@ -21,6 +21,8 @@ const clean = (body, existing = {}) => {
   const lng = Number(a.location?.lng);
   if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
     out.location = { lat, lng };
+  } else if (body.location === null) {
+    out.location = undefined; // the customer removed the pin
   }
   return out;
 };

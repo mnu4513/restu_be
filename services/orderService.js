@@ -4,6 +4,7 @@ const Address = require("../models/Address");
 const mongoose = require("mongoose");
 const { PRICING } = require("../config/constants");
 const loyalty = require("./loyalty");
+const { deliveryFor, deliverable } = require("./delivery");
 const { fail, isObjectId } = require("../utils/http");
 const { emitOrderUpdate } = require("../socket");
 const { sendEmailLater } = require("../utils/email");
@@ -12,8 +13,7 @@ const { generateInvoiceBuffer } = require("../utils/generateInvoice");
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
-const priceBreakdown = (subtotal, pointsRedeemed = 0) => {
-  const deliveryFee = subtotal >= PRICING.freeDeliveryAbove ? 0 : PRICING.deliveryFee;
+const priceBreakdown = (subtotal, pointsRedeemed = 0, deliveryFee = 0) => {
   const tax = round2((subtotal * PRICING.taxPercent) / 100);
   return {
     subtotal: round2(subtotal),
@@ -28,7 +28,9 @@ const priceBreakdown = (subtotal, pointsRedeemed = 0) => {
 // Accepts [{ menuItem | _id, quantity }]. Repeated items are merged.
 // With a customer, `usePoints` spends points: true = as many as allowed,
 // a number = exactly that many (fails if no longer available).
-async function quoteItems(rawItems, { user, usePoints } = {}) {
+// `address` (a saved Address) prices delivery by distance; with `strict` an address
+// we can't deliver to fails instead of being reported in `delivery`.
+async function quoteItems(rawItems, { user, usePoints, address, strict = false } = {}) {
   if (!Array.isArray(rawItems) || rawItems.length === 0) fail(400, "Your bag is empty");
   if (rawItems.length > 50) fail(400, "Too many different items in one order");
 
@@ -68,15 +70,21 @@ async function quoteItems(rawItems, { user, usePoints } = {}) {
     if (pointsRedeemed > maxRedeemable) fail(409, "Your points balance changed. Please review your order and try again");
   }
 
-  const totals = priceBreakdown(subtotal, pointsRedeemed);
+  const delivery = await deliveryFor(subtotal, address);
+  if (strict && !address) fail(400, "Please choose a delivery address");
+  if (strict && !deliverable(delivery)) fail(400, delivery.message);
+
+  const totals = priceBreakdown(subtotal, pointsRedeemed, delivery.fee);
   return {
     items,
     ...totals,
+    delivery,
     pointsToEarn: loyalty.pointsToEarn(items, subtotal, pointsRedeemed),
     points: customer ? { balance: available, maxRedeemable } : null,
   };
 }
 
+// The customer's own saved address, or a 400.
 async function addressFor(userId, addressId) {
   if (!isObjectId(String(addressId || ""))) fail(400, "Please choose a delivery address");
   const address = await Address.findOne({ _id: addressId, user: userId });
@@ -93,8 +101,8 @@ const POPULATE = [
 const loadOrder = (id) => Order.findById(id).populate(POPULATE);
 
 async function createOrder({ user, items, addressId, note, paymentMethod, paymentInfo, usePoints }) {
-  const { points, pointsToEarn, ...quote } = await quoteItems(items, { user, usePoints });
   const address = await addressFor(user._id, addressId);
+  const { points, pointsToEarn, delivery, ...quote } = await quoteItems(items, { user, usePoints, address, strict: true });
 
   // Spend the points first so the balance can't be used twice, and give them
   // back if the order can't be saved.
@@ -108,6 +116,7 @@ async function createOrder({ user, items, addressId, note, paymentMethod, paymen
       user: user._id,
       ...quote,
       pointsEarned: pointsToEarn,
+      deliveryDistance: delivery.km != null ? { km: delivery.km, source: delivery.source } : undefined,
       note: (note || "").toString().slice(0, 300),
       paymentMethod,
       paymentInfo,
@@ -176,4 +185,4 @@ function notifyStatusChange(order) {
     .catch((err) => console.error("✉️  Status email failed:", err.message));
 }
 
-module.exports = { quoteItems, priceBreakdown, createOrder, loadOrder, POPULATE, notifyOrderPlaced, notifyStatusChange };
+module.exports = { quoteItems, priceBreakdown, addressFor, createOrder, loadOrder, POPULATE, notifyOrderPlaced, notifyStatusChange };

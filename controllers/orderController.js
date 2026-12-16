@@ -1,15 +1,18 @@
 const Order = require("../models/Order");
 const { handle, fail, isObjectId } = require("../utils/http");
 const { CANCEL_WINDOW_MINUTES } = require("../config/constants");
-const { createOrder, quoteItems, loadOrder, POPULATE, notifyStatusChange } = require("../services/orderService");
+const { createOrder, quoteItems, addressFor, loadOrder, POPULATE, notifyStatusChange } = require("../services/orderService");
 const { emitOrderUpdate } = require("../socket");
 const { refundIfPaid } = require("../services/payments");
 const loyalty = require("../services/loyalty");
 const { generateInvoiceBuffer } = require("../utils/generateInvoice");
 
-// POST /api/order/quote { items, usePoints } -> server-side prices for the bag
+// POST /api/order/quote { items, usePoints, addressId? } -> server-side prices for the bag.
+// With a signed-in customer's addressId, delivery is priced by distance; `delivery`
+// says whether that address can be delivered to.
 exports.quote = handle(async (req, res) => {
-  const { items, ...totals } = await quoteItems(req.body.items, { user: req.user, usePoints: req.body.usePoints });
+  const address = req.user && req.body.addressId ? await addressFor(req.user._id, req.body.addressId) : null;
+  const { items, ...totals } = await quoteItems(req.body.items, { user: req.user, usePoints: req.body.usePoints, address });
   res.json({ success: true, items, ...totals });
 });
 

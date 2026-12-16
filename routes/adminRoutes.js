@@ -1,10 +1,13 @@
 const router = require("express").Router();
 const c = require("../controllers/adminController");
 const cash = require("../controllers/cashController");
+const settings = require("../controllers/settingsController");
 const { protect, admin } = require("../middleware/authMiddleware");
 
 router.use(protect, admin);
 router.get("/stats", c.getStats);
+router.get("/settings", settings.getSettings);
+router.put("/settings", settings.updateSettings);
 router.get("/users", c.getUsers);
 router.put("/users/:id", c.updateUser);
 router.get("/users/:id/points", c.getUserPoints);

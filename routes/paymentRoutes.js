@@ -3,7 +3,7 @@ const crypto = require("crypto");
 const Order = require("../models/Order");
 const { protect, customer } = require("../middleware/authMiddleware");
 const { handle, fail } = require("../utils/http");
-const { quoteItems, createOrder, loadOrder } = require("../services/orderService");
+const { quoteItems, addressFor, createOrder, loadOrder } = require("../services/orderService");
 const { APP_NAME } = require("../config/constants");
 
 const { razorpay, toPaise } = require("../services/payments");
@@ -11,11 +11,14 @@ const { razorpay, toPaise } = require("../services/payments");
 const requireRazorpay = (_req, _res, next) =>
   razorpay ? next() : next(Object.assign(new Error("Online payment isn't set up"), { status: 503 }));
 
-// POST /api/payment/create-order { items } - the amount is always worked out here
+// POST /api/payment/create-order { items, addressId, usePoints } - the amount is always worked out here
 router.post("/create-order", protect, customer, requireRazorpay, handle(async (req, res) => {
+  const address = await addressFor(req.user._id, req.body.addressId);
   const { totalPrice, pointsRedeemed } = await quoteItems(req.body.items, {
     user: req.user,
     usePoints: req.body.usePoints === true,
+    address,
+    strict: true,
   });
   const rp = await razorpay.orders.create({
     amount: toPaise(totalPrice),
@@ -55,7 +58,8 @@ router.post("/verify", protect, customer, requireRazorpay, handle(async (req, re
   const points = Number(rp.notes?.points) || 0;
 
   try {
-    const { totalPrice } = await quoteItems(req.body.items, { user: req.user, usePoints: points });
+    const address = await addressFor(req.user._id, req.body.addressId);
+    const { totalPrice } = await quoteItems(req.body.items, { user: req.user, usePoints: points, address, strict: true });
     if (rp.amount_paid < toPaise(totalPrice)) fail(409, "Prices changed while you were paying");
     const order = await createOrder({
       user: req.user,

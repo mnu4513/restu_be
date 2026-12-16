@@ -72,9 +72,21 @@ const PAYMENT_METHODS = ["cod", "online"];
 const COLLECTED_VIA = ["cash", "upi"];
 
 const PRICING = {
-  deliveryFee: num(process.env.DELIVERY_FEE, 40),
-  // Delivery is free when the items total at least this much.
-  freeDeliveryAbove: num(process.env.FREE_DELIVERY_ABOVE, 299),
+  // Delivery fee by items total and road distance from the store (see services/delivery.js):
+  //   below smallOrderBelow:  smallOrderFee at any distance
+  //   within freeWithinKm:    free
+  //   farther, from bigOrderFrom: bigOrderFarFee flat
+  //   farther, otherwise:     perExtraKm for each started km past freeWithinKm
+  // No delivery past maxKm.
+  delivery: {
+    freeWithinKm: num(process.env.DELIVERY_FREE_KM, 5),
+    maxKm: num(process.env.DELIVERY_MAX_KM, 10),
+    perExtraKm: num(process.env.DELIVERY_PER_EXTRA_KM, 10),
+    smallOrderBelow: num(process.env.SMALL_ORDER_BELOW, 199),
+    smallOrderFee: num(process.env.SMALL_ORDER_FEE, 25),
+    bigOrderFrom: num(process.env.BIG_ORDER_FROM, 299),
+    bigOrderFarFee: num(process.env.BIG_ORDER_FAR_FEE, 15),
+  },
   minOrder: num(process.env.MIN_ORDER, 99),
   // Packaging/handling, as a percentage of the item subtotal. 0 = no tax line.
   taxPercent: num(process.env.TAX_PERCENT, 0),

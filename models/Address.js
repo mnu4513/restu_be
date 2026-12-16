@@ -14,6 +14,14 @@ const addressSchema = new mongoose.Schema(
       lat: { type: Number },
       lng: { type: Number },
     },
+    // Distance from the store, worked out by services/delivery.js. `key` records the
+    // store and pin positions it was measured between, so a move triggers a new lookup.
+    distance: {
+      km: Number,
+      source: { type: String, enum: ["road", "estimate"] },
+      key: String,
+      at: Date,
+    },
     lastUsed: { type: Date, default: Date.now },
   },
   { timestamps: true }

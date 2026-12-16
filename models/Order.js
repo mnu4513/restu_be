@@ -32,6 +32,8 @@ const orderSchema = new mongoose.Schema(
 
     subtotal: Number,
     deliveryFee: { type: Number, default: 0 },
+    // Road distance from the store when the order was placed ("estimate" if routing failed).
+    deliveryDistance: { km: Number, source: String },
     tax: { type: Number, default: 0 },
     // Loyalty points spent on this order (1 point = ₹1), already taken off totalPrice.
     pointsRedeemed: { type: Number, default: 0 },

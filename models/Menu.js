@@ -43,6 +43,8 @@ const menuSchema = new mongoose.Schema(
     isAvailable: { type: Boolean, default: true },
     // Store only: pack size or unit, e.g. "1 kg", "500 ml".
     unit: { type: String, trim: true, maxlength: 40, default: "" },
+    // Printed barcode (EAN/UPC from the maker, or the store's own 21… code). Unique when set.
+    barcode: { type: String, trim: true, maxlength: 32 },
     // Kitchen only: approximate preparation time in minutes.
     prepTime: { type: Number, min: 0, max: 240, default: 0 },
   },
@@ -50,6 +52,7 @@ const menuSchema = new mongoose.Schema(
 );
 
 menuSchema.index({ name: "text", description: "text" });
+menuSchema.index({ barcode: 1 }, { unique: true, partialFilterExpression: { barcode: { $type: "string" } } });
 
 menuSchema.pre("validate", function () {
   if (this.category && !subCategoriesOf(this.category).includes(this.subCategory)) {

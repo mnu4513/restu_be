@@ -1,14 +1,8 @@
 const router = require("express").Router();
 const multer = require("multer");
-const cloudinary = require("cloudinary").v2;
 const { protect, admin } = require("../middleware/authMiddleware");
 const { handle, fail } = require("../utils/http");
-
-cloudinary.config({
-  cloud_name: process.env.CLOUD_NAME,
-  api_key: process.env.API_KEY,
-  api_secret: process.env.API_SECRET,
-});
+const { uploadBuffer } = require("../services/cloudinary");
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -18,16 +12,6 @@ const upload = multer({
       ? cb(null, true)
       : cb(Object.assign(new Error("Please upload a JPG, PNG, WebP, AVIF or GIF image"), { status: 400 })),
 });
-
-const uploadBuffer = (buffer) =>
-  new Promise((resolve, reject) => {
-    cloudinary.uploader
-      .upload_stream(
-        { resource_type: "image", folder: process.env.CLOUDINARY_FOLDER || "restu" },
-        (err, result) => (err ? reject(err) : resolve(result))
-      )
-      .end(buffer);
-  });
 
 // POST /api/image/upload  (admin) -> { url }
 router.post(["/upload", "/upload/image"], protect, admin, upload.single("image"), handle(async (req, res) => {

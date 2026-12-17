@@ -1,6 +1,7 @@
 const Menu = require("../models/Menu");
 const { handle, fail, escapeRegex, isObjectId } = require("../utils/http");
 const { CATEGORIES } = require("../config/constants");
+const barcodes = require("../services/barcode");
 
 const SORTS = {
   featured: { isFeatured: -1, createdAt: -1 },
@@ -48,7 +49,7 @@ exports.getMenuItem = handle(async (req, res) => {
 
 const FIELDS = [
   "name", "description", "thumbnail", "images", "price", "discount", "category",
-  "subCategory", "isAvailable", "isVeg", "isFeatured", "unit", "prepTime",
+  "subCategory", "isAvailable", "isVeg", "isFeatured", "unit", "prepTime", "barcode",
 ];
 
 const pick = (body) => {
@@ -61,12 +62,26 @@ const pick = (body) => {
   for (const b of ["isAvailable", "isVeg", "isFeatured"]) {
     if (out[b] !== undefined && typeof out[b] !== "boolean") fail(400, `${b} must be true or false`);
   }
+  if (out.barcode !== undefined) {
+    out.barcode = barcodes.normalize(out.barcode) || undefined;
+    if (out.barcode && !barcodes.validCode(out.barcode)) fail(400, "A barcode is 4 to 32 letters or digits");
+  }
   return out;
 };
 
+// One barcode, one item.
+async function checkBarcodeFree(barcode, id) {
+  if (!barcode) return;
+  const other = await Menu.findOne({ barcode, ...(id ? { _id: { $ne: id } } : {}) }).select("name").lean();
+  if (other) fail(409, `That barcode already belongs to "${other.name}"`);
+}
+
 // POST /api/menu  (admin)
 exports.addMenuItem = handle(async (req, res) => {
-  const item = await Menu.create(pick(req.body));
+  const fields = pick(req.body);
+  await checkBarcodeFree(fields.barcode);
+  const item = await Menu.create(fields);
+  barcodes.adoptProductPhoto(item);
   res.status(201).json({ success: true, message: "Item added", item });
 });
 
@@ -75,8 +90,16 @@ exports.updateMenuItem = handle(async (req, res) => {
   if (!isObjectId(req.params.id)) fail(404, "Item not found");
   const item = await Menu.findById(req.params.id);
   if (!item) fail(404, "Item not found");
-  Object.assign(item, pick(req.body));
+  const fields = pick(req.body);
+  await checkBarcodeFree(fields.barcode, item._id);
+  // An empty barcode clears it (undefined unsets the field, so the unique index skips it).
+  if ("barcode" in fields && !fields.barcode) {
+    delete fields.barcode;
+    item.barcode = undefined;
+  }
+  Object.assign(item, fields);
   await item.save();
+  barcodes.adoptProductPhoto(item);
   res.json({ success: true, message: "Item updated", item });
 });
 

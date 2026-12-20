@@ -6,6 +6,7 @@ const { emitOrderUpdate } = require("../socket");
 const CashHandover = require("../models/CashHandover");
 const { heldByRider, collectedVia, upiToCheck } = require("../services/cash");
 const upi = require("../services/upi");
+const { FAILED_DELIVERY_REASONS } = require("../config/constants");
 
 const ACTIVE = ["Assigned", "Accepted", "Picked Up", "Out for Delivery"];
 
@@ -200,4 +201,24 @@ exports.updateStatus = handle(async (req, res) => {
   }
   order.history.push({ status, by: "delivery" });
   await saveAndBroadcast(order, res, `Marked as ${status.toLowerCase()}`, { notifyCustomer: customerUpdate });
+});
+
+// PUT /api/delivery/orders/:id/failed { reason, note? } - the rider couldn't hand
+// it over. The order waits for an admin, who decides whether the customer pays.
+exports.reportFailed = handle(async (req, res) => {
+  const order = await ownOrder(req);
+  if (["Cancelled", "Delivered"].includes(order.status)) fail(400, "This order is already closed");
+  if (!["Picked Up", "Out for Delivery"].includes(order.deliveryStatus)) fail(400, "Pick up the order first");
+  const reason = String(req.body.reason || "");
+  if (!FAILED_DELIVERY_REASONS[reason]) fail(400, "Say why you couldn't deliver it");
+  if (order.paymentMethod === "cod" && (await upi.checkUpi(order))) {
+    await order.save();
+    fail(400, "Razorpay shows the customer paid by UPI. Mark the order as delivered");
+  }
+  const note = String(req.body.note || "").trim().slice(0, 200);
+  order.deliveryStatus = "Failed";
+  order.deliveryFailure = { reason, note, at: new Date() };
+  if (order.paymentMethod === "cod") await upi.closeRequest(order.upiRequest);
+  order.history.push({ status: "Delivery failed", by: "delivery", note: [FAILED_DELIVERY_REASONS[reason], note].filter(Boolean).join(": ") });
+  await saveAndBroadcast(order, res, "Reported. Bring the order back to the restaurant");
 });

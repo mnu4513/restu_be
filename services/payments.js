@@ -14,23 +14,31 @@ const wasPaidOnline = (order) =>
   order.paymentInfo?.status === "Paid" &&
   !!order.paymentInfo?.paymentId;
 
-// Refunds a cancelled online order in full and records the result on the
-// order (the caller saves it). Never throws: a refund problem must not stop the
-// cancellation, so a failure is recorded as "Refund failed" for the admin.
-async function refundIfPaid(order, by) {
+// Refunds a cancelled online order and records the result on the order (the
+// caller saves it): in full, or `amount` rupees when the customer is charged for
+// wasted food. Never throws: a refund problem must not stop the cancellation, so
+// a failure is recorded as "Refund failed" for the admin.
+async function refundIfPaid(order, by, { amount = order.totalPrice } = {}) {
   if (!wasPaidOnline(order)) return null;
   const info = order.paymentInfo;
+  amount = Math.max(0, Math.min(Math.round(amount * 100) / 100, order.totalPrice));
+  if (!amount) {
+    order.history.push({ status: order.status, by: "system", note: `No refund: the ₹${order.totalPrice} paid covers the wasted food` });
+    return info.status;
+  }
+  const partly = amount < order.totalPrice;
   let note;
   try {
     if (!razorpay) throw new Error("Razorpay keys are not configured");
     const refund = await razorpay.payments.refund(info.paymentId, {
-      amount: toPaise(order.totalPrice),
+      amount: toPaise(amount),
       notes: { order: order._id.toString(), cancelledBy: by },
     });
-    info.status = "Refunded";
+    info.status = partly ? "Partly refunded" : "Refunded";
     info.refundId = refund.id;
     info.refundedAt = new Date();
-    note = `Refunded ₹${order.totalPrice} to the original payment method`;
+    info.refundedAmount = amount;
+    note = `Refunded ₹${amount} to the original payment method${partly ? ` (₹${Math.round((order.totalPrice - amount) * 100) / 100} kept for wasted food)` : ""}`;
   } catch (err) {
     const reason =
       err?.error?.description || err?.message || (err?.statusCode === 404 ? "payment not found in Razorpay" : `Razorpay error ${err?.statusCode || ""}`.trim());

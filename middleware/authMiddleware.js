@@ -9,8 +9,10 @@ const readToken = (req) => {
 
 const userFromToken = async (token) => {
   try {
-    const { id } = jwt.verify(token, process.env.JWT_SECRET);
-    return await User.findById(id);
+    const { id, v, purpose } = jwt.verify(token, process.env.JWT_SECRET);
+    if (purpose) return null; // e.g. an email-verification proof isn't a session
+    const user = await User.findById(id);
+    return user && (v || 0) === (user.tokenVersion || 0) ? user : null;
   } catch {
     return null;
   }
@@ -45,5 +47,7 @@ const requireRole = (...roles) => (req, _res, next) => {
 
 exports.requireRole = requireRole;
 exports.admin = requireRole("admin");
+// Admins and store staff: products, barcodes, counter billing, viewing orders.
+exports.team = requireRole("admin", "staff");
 exports.delivery = requireRole("delivery");
 exports.customer = requireRole("user");

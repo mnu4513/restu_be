@@ -41,7 +41,11 @@ const errorHandler = (err, req, res, _next) => {
     message = "Image must be 5 MB or smaller";
   }
 
-  if (status >= 500) console.error(`[${req.method} ${req.originalUrl}]`, err);
+  if (status >= 500) {
+    console.error(`[${req.method} ${req.originalUrl}]`, err);
+    // Our own AppErrors are written for customers; anything else may carry internals.
+    if (!(err instanceof AppError)) message = "Something went wrong on our side. Please try again";
+  }
   res.status(status).json({ success: false, message, ...(err.details ? { details: err.details } : {}) });
 };
 

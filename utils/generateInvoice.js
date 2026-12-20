@@ -71,9 +71,11 @@ exports.generateInvoiceBuffer = (order) =>
     };
     if (order.subtotal != null) {
       line("Subtotal", money(order.subtotal));
+      if (order.prepaidDiscount) line("Pay-online offer", `- ${money(order.prepaidDiscount)}`);
       line("Delivery", order.deliveryFee ? money(order.deliveryFee) : "Free");
       if (order.tax) line("Taxes", money(order.tax));
       if (order.pointsRedeemed) line("Loyalty points used", `- ${money(order.pointsRedeemed)}`);
+      if (order.duesCollected) line("Dues from an earlier order", money(order.duesCollected));
     }
     line("Total", money(order.totalPrice), true);
 

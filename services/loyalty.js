@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const Points = require("../models/Points");
+const Order = require("../models/Order");
 const { LOYALTY } = require("../config/constants");
 const { fail } = require("../utils/http");
 
@@ -96,9 +97,52 @@ async function restoreForOrder(order) {
   return points;
 }
 
-// Credits the points an order earned. Safe to call more than once.
+// Orders that count toward the milestone bonus: delivered online orders whose
+// items total reaches the points threshold.
+const milestoneOrders = (userId) => ({
+  user: toId(userId),
+  status: "Delivered",
+  channel: { $ne: "counter" },
+  subtotal: { $gte: LOYALTY.earnAbove },
+});
+
+const ordinal = (n) => {
+  const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : { 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th";
+  return `${n}${s}`;
+};
+
+// Gives the bonus when a delivered order completes another set of
+// LOYALTY.milestoneEvery orders. Each milestone is given once (unique index).
+async function creditMilestone(order) {
+  const every = LOYALTY.milestoneEvery;
+  if (!every || !LOYALTY.milestonePoints || order.channel === "counter" || order.status !== "Delivered") return null;
+  if ((order.subtotal || 0) < LOYALTY.earnAbove) return null;
+  const userId = order.user?._id || order.user;
+  const done = await Order.countDocuments(milestoneOrders(userId));
+  const milestone = Math.floor(done / every);
+  if (milestone < 1) return null;
+  try {
+    return await Points.create({
+      user: userId,
+      kind: "milestone",
+      milestone,
+      points: LOYALTY.milestonePoints,
+      remaining: LOYALTY.milestonePoints,
+      expiresAt: addDays(new Date(), LOYALTY.milestoneValidDays),
+      order: order._id,
+      note: `Bonus for your ${ordinal(milestone * every)} order`,
+    });
+  } catch (err) {
+    if (err.code === 11000) return null;
+    throw err;
+  }
+}
+
+// Credits the points an order earned, and any milestone bonus. Safe to call more than once.
 async function creditForOrder(order) {
-  if (!order.pointsEarned || order.status !== "Delivered") return null;
+  if (order.status !== "Delivered") return null;
+  await creditMilestone(order).catch((err) => console.error("Milestone bonus failed:", err.message));
+  if (!order.pointsEarned) return null;
   try {
     return await Points.create({
       user: order.user?._id || order.user,
@@ -107,7 +151,7 @@ async function creditForOrder(order) {
       remaining: order.pointsEarned,
       expiresAt: addDays(new Date(), LOYALTY.earnValidDays),
       order: order._id,
-      note: "Earned on a delivered order",
+      note: order.channel === "counter" ? "Earned on an in-store purchase" : "Earned on a delivered order",
     });
   } catch (err) {
     if (err.code === 11000) return null;
@@ -147,12 +191,39 @@ async function adjust(userId, points, note, adminId, days = LOYALTY.earnValidDay
   return Points.create({ user: userId, kind: "adjust", points: -take, consumed, note, by: adminId });
 }
 
+// Takes back the points an order earned, when a counter bill is cancelled after
+// they were credited. Only what is still unspent can be taken. Safe to repeat.
+async function revokeForOrder(order, byId) {
+  const lot = await Points.findOne({ order: order._id, kind: "earn" });
+  if (!lot || !lot.remaining) return 0;
+  const take = lot.remaining;
+  const res = await Points.updateOne({ _id: lot._id, remaining: take }, { $set: { remaining: 0 } });
+  if (!res.modifiedCount) return revokeForOrder(order, byId); // spent meanwhile; look again
+  try {
+    await Points.create({
+      user: lot.user,
+      kind: "adjust",
+      points: -take,
+      consumed: [{ lot: lot._id, points: take }],
+      order: order._id,
+      note: "Taken back: in-store bill cancelled",
+      by: byId,
+    });
+  } catch (err) {
+    await Points.updateOne({ _id: lot._id }, { $inc: { remaining: take } });
+    if (err.code === 11000) return 0;
+    throw err;
+  }
+  return take;
+}
+
 const LABELS = {
   welcome: "Welcome bonus",
   earn: "Earned on order",
   redeem: "Used on order",
   restore: "Returned from cancelled order",
   adjust: "Adjusted by the restaurant",
+  milestone: "Order milestone bonus",
 };
 
 async function summary(userId) {
@@ -160,9 +231,11 @@ async function summary(userId) {
   const [total, soon, rows] = await Promise.all([
     balance(userId),
     Points.find({ ...liveCredit(userId, now), expiresAt: { $gt: now, $lte: addDays(now, 3) } }).lean(),
-    Points.find({ user: toId(userId) }).sort({ createdAt: -1 }).limit(100).populate("order", "_id").lean(),
+    Points.find({ user: toId(userId) }).sort({ createdAt: -1 }).limit(100).populate("order", "_id channel").lean(),
   ]);
   const nextExpiry = await Points.findOne(liveCredit(userId, now)).sort({ expiresAt: 1 }).lean();
+  const every = LOYALTY.milestoneEvery;
+  const counted = every ? await Order.countDocuments(milestoneOrders(userId)) : 0;
   return {
     balance: total,
     expiringSoon: soon.reduce((s, l) => s + l.remaining, 0),
@@ -170,14 +243,17 @@ async function summary(userId) {
     history: rows.map((r) => ({
       _id: r._id,
       kind: r.kind,
-      label: r.note && r.kind === "adjust" ? r.note : LABELS[r.kind],
+      label: r.note && (r.kind === "adjust" || r.kind === "milestone" || (r.kind === "earn" && r.order?.channel === "counter")) ? r.note : LABELS[r.kind],
       points: r.points,
       at: r.createdAt,
-      order: r.order?._id || null,
+      // In-store bills have no order page for the customer.
+      order: r.order?.channel === "counter" ? null : r.order?._id || null,
       expiresAt: r.points > 0 ? r.expiresAt : null,
       remaining: r.points > 0 ? r.remaining : null,
       expired: r.points > 0 && r.remaining > 0 && r.expiresAt <= now ? r.remaining : 0,
     })),
+    // Progress toward the next milestone bonus.
+    milestone: every ? { every, points: LOYALTY.milestonePoints, counted, next: (Math.floor(counted / every) + 1) * every, toGo: every - (counted % every) } : null,
     rules: LOYALTY,
   };
 }
@@ -199,6 +275,7 @@ module.exports = {
   redeem,
   restoreForOrder,
   creditForOrder,
+  revokeForOrder,
   grantWelcome,
   adjust,
   summary,

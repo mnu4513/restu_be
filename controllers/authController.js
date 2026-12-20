@@ -6,7 +6,8 @@ const { handle, fail } = require("../utils/http");
 const { sendEmail, emailEnabled } = require("../utils/email");
 const loyalty = require("../services/loyalty");
 const { otpEmail } = require("../utils/emailTemplates");
-const { APP_NAME } = require("../config/constants");
+const { APP_NAME, PHONE } = require("../config/constants");
+const phones = require("../services/phone");
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_RESEND_MS = 45 * 1000;
@@ -18,7 +19,7 @@ const PHONE_RE = /^[6-9]\d{9}$/;
 
 const normEmail = (e) => String(e || "").trim().toLowerCase();
 const hashOtp = (otp) => crypto.createHash("sha256").update(String(otp)).digest("hex");
-const signSession = (user) => jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: "30d" });
+const signSession = (user) => jwt.sign({ id: user._id, v: user.tokenVersion || 0 }, process.env.JWT_SECRET, { expiresIn: "30d" });
 const session = (user) => ({ success: true, user: user.toPublic(), token: signSession(user) });
 
 const checkName = (name) => {
@@ -58,9 +59,10 @@ async function issueOtp(purpose, email, name) {
     html: otpEmail(name || "there", otp),
   });
 
-  // With email switched off in development, show the code in the server log
-  // and the response so the flow can still be tested.
-  const devMode = !emailEnabled && process.env.NODE_ENV !== "production";
+  // For local testing only: with OTP_DEV_ECHO=true (and email off, outside
+  // production) the code is shown in the server log and the response. Anything
+  // less explicit would let anyone reset any password if email ever stopped working.
+  const devMode = process.env.OTP_DEV_ECHO === "true" && !emailEnabled && process.env.NODE_ENV !== "production";
   if (devMode) console.log(`🔐 OTP for ${email} (${purpose}): ${otp}`);
   if (!sent && !devMode) {
     otps.delete(key);
@@ -119,9 +121,12 @@ exports.register = handle(async (req, res) => {
   if (proof.purpose !== "verify" || proof.email !== email) fail(400, "Please verify your email first");
 
   if (await User.exists({ email })) fail(409, "An account with this email already exists");
-  if (await User.exists({ number })) fail(409, "That mobile number is already registered");
+  await phones.checkAvailable(number);
 
-  const user = await User.create({ name, email, number, password });
+  // A COD block on an earlier account with this number carries over.
+  const cod = await phones.inheritedCodBlock(number);
+  const user = await User.create({ name, email, number, password, ...(cod ? { cod } : {}) });
+  await phones.record(number, user._id);
   const bonus = await loyalty.grantWelcome(user).catch((err) => {
     console.error("Welcome bonus failed:", err.message);
     return null;
@@ -170,6 +175,7 @@ exports.resetPassword = handle(async (req, res) => {
   const user = await User.findOne({ email });
   if (!user) fail(400, "That code isn't right");
   user.password = password;
+  user.tokenVersion = (user.tokenVersion || 0) + 1; // signs out every other session
   await user.save();
   res.json(session(user));
 });
@@ -183,14 +189,24 @@ exports.getProfile = handle(async (req, res) => {
 exports.updateProfile = handle(async (req, res) => {
   const { user } = req;
   if (req.body.name !== undefined) user.name = checkName(req.body.name);
+  let changed = null;
   if (req.body.number !== undefined) {
     const number = checkPhone(req.body.number);
-    if (number !== user.number && (await User.exists({ number, _id: { $ne: user._id } }))) {
-      fail(409, "That mobile number is already registered");
+    if (number !== user.number) {
+      const wait = user.numberChangedAt && user.numberChangedAt.getTime() + PHONE.changeEveryDays * 86400000 - Date.now();
+      if (wait > 0) fail(429, `You can change your mobile number once every ${PHONE.changeEveryDays} days. Try again after ${new Date(Date.now() + wait).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`);
+      await phones.checkAvailable(number, user._id);
+      changed = { from: user.number, to: number };
+      user.number = number;
+      user.numberChangedAt = new Date();
     }
-    user.number = number;
   }
   await user.save();
+  if (changed) {
+    // Both numbers stay counted against this account for a year.
+    await phones.record(changed.from, user._id);
+    await phones.record(changed.to, user._id);
+  }
   res.json({ success: true, user: user.toPublic() });
 });
 
@@ -199,6 +215,8 @@ exports.changePassword = handle(async (req, res) => {
   const user = await User.findById(req.user._id).select("+password");
   if (!(await user.checkPassword(String(req.body.currentPassword || "")))) fail(400, "Your current password is incorrect");
   user.password = checkPassword(req.body.newPassword);
+  user.tokenVersion = (user.tokenVersion || 0) + 1; // signs out every other session
   await user.save();
-  res.json({ success: true, message: "Password updated" });
+  // This device gets a fresh token so it stays signed in.
+  res.json({ success: true, message: "Password updated", token: signSession(user) });
 });

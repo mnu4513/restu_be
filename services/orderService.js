@@ -4,6 +4,7 @@ const Address = require("../models/Address");
 const mongoose = require("mongoose");
 const { PRICING } = require("../config/constants");
 const loyalty = require("./loyalty");
+const duesService = require("./dues");
 const { deliveryFor, deliverable } = require("./delivery");
 const { fail, isObjectId } = require("../utils/http");
 const { emitOrderUpdate } = require("../socket");
@@ -13,15 +14,23 @@ const { generateInvoiceBuffer } = require("../utils/generateInvoice");
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
-const priceBreakdown = (subtotal, pointsRedeemed = 0, deliveryFee = 0) => {
-  const tax = round2((subtotal * PRICING.taxPercent) / 100);
+const priceBreakdown = (subtotal, pointsRedeemed = 0, deliveryFee = 0, { prepaidDiscount = 0, dues = 0 } = {}) => {
+  const tax = round2(((subtotal - prepaidDiscount) * PRICING.taxPercent) / 100);
   return {
     subtotal: round2(subtotal),
+    prepaidDiscount,
     deliveryFee,
     tax,
     pointsRedeemed,
-    totalPrice: round2(subtotal + deliveryFee + tax - pointsRedeemed),
+    duesCollected: dues,
+    totalPrice: round2(subtotal - prepaidDiscount + deliveryFee + tax - pointsRedeemed + dues),
   };
+};
+
+// The pay-online offer on an items total (0 below its threshold).
+const prepaidDiscountOn = (subtotal) => {
+  const { percent, from } = PRICING.prepaidOffer;
+  return percent > 0 && subtotal >= from ? round2((subtotal * percent) / 100) : 0;
 };
 
 // Checks the cart against the live menu and prices it on the server.
@@ -30,7 +39,11 @@ const priceBreakdown = (subtotal, pointsRedeemed = 0, deliveryFee = 0) => {
 // a number = exactly that many (fails if no longer available).
 // `address` (a saved Address) prices delivery by distance; with `strict` an address
 // we can't deliver to fails instead of being reported in `delivery`.
-async function quoteItems(rawItems, { user, usePoints, address, strict = false } = {}) {
+// `counter` prices an in-store sale: no minimum, no delivery, no points spent, and
+// items marked sold out online can still be sold (the customer has one in hand).
+// `paymentMethod` "online" gets the prepaid offer. A customer's unpaid dues are
+// added (`dues` overrides the amount, once createOrder has claimed them).
+async function quoteItems(rawItems, { user, usePoints, address, strict = false, counter = false, paymentMethod = "online", dues } = {}) {
   if (!Array.isArray(rawItems) || rawItems.length === 0) fail(400, "Your bag is empty");
   if (rawItems.length > 50) fail(400, "Too many different items in one order");
 
@@ -51,13 +64,16 @@ async function quoteItems(rawItems, { user, usePoints, address, strict = false }
   for (const [id, quantity] of quantities) {
     const p = byId.get(id);
     if (!p) fail(404, "An item in your bag is no longer on the menu");
-    if (!p.isAvailable) fail(409, `${p.name} is sold out right now`);
+    if (!p.isAvailable && !counter) fail(409, `${p.name} is sold out right now`);
     const unitPrice = p.finalPrice || round2(p.price * (1 - (p.discount || 0) / 100));
     subtotal += unitPrice * quantity;
     items.push({ menuItem: p._id, name: p.name, thumbnail: p.thumbnail, category: p.category, unitPrice, quantity });
   }
 
   subtotal = round2(subtotal);
+  if (counter) {
+    return { items, ...priceBreakdown(subtotal), pointsToEarn: loyalty.pointsToEarn(items, subtotal) };
+  }
   if (subtotal < PRICING.minOrder) fail(400, `The minimum order is ₹${PRICING.minOrder}`);
 
   const customer = user && user.role === "user";
@@ -74,13 +90,23 @@ async function quoteItems(rawItems, { user, usePoints, address, strict = false }
   if (strict && !address) fail(400, "Please choose a delivery address");
   if (strict && !deliverable(delivery)) fail(400, delivery.message);
 
-  const totals = priceBreakdown(subtotal, pointsRedeemed, delivery.fee);
+  const online = paymentMethod !== "cod";
+  const offAmount = prepaidDiscountOn(subtotal);
+  const prepaidDiscount = online ? offAmount : 0;
+  const owed = customer ? (dues !== undefined ? { amount: dues, dues: [] } : await duesService.openFor(user._id)) : { amount: 0, dues: [] };
+
+  const totals = priceBreakdown(subtotal, pointsRedeemed, delivery.fee, { prepaidDiscount, dues: owed.amount });
   return {
     items,
     ...totals,
     delivery,
-    pointsToEarn: loyalty.pointsToEarn(items, subtotal, pointsRedeemed),
+    // The online offer, so a cash-on-delivery quote can say what paying online saves.
+    offer: { ...PRICING.prepaidOffer, saves: offAmount, applied: prepaidDiscount > 0 },
+    // Discounts don't earn points, so they come off what earns.
+    pointsToEarn: loyalty.pointsToEarn(items, subtotal, pointsRedeemed + prepaidDiscount),
     points: customer ? { balance: available, maxRedeemable } : null,
+    dues: customer ? owed : null,
+    cod: customer ? { allowed: !user.cod?.blocked, reason: user.cod?.blocked ? user.cod.reason || "Cash on delivery is turned off for your account" : null } : null,
   };
 }
 
@@ -94,20 +120,41 @@ async function addressFor(userId, addressId) {
 
 const POPULATE = [
   { path: "user", select: "name email number" },
-  { path: "deliveryPerson", select: "name email number" },
+  { path: "deliveryPerson", select: "name number" },
   { path: "items.menuItem", select: "name thumbnail price discount finalPrice category unit isVeg isAvailable" },
 ];
 
 const loadOrder = (id) => Order.findById(id).populate(POPULATE);
 
 async function createOrder({ user, items, addressId, note, paymentMethod, paymentInfo, usePoints }) {
+  if (paymentMethod === "cod" && user.cod?.blocked) {
+    fail(403, `Cash on delivery is turned off for your account: ${user.cod.reason || "an earlier order wasn't accepted"}. Please pay online`);
+  }
   const address = await addressFor(user._id, addressId);
-  const { points, pointsToEarn, delivery, ...quote } = await quoteItems(items, { user, usePoints, address, strict: true });
+  const _id = new mongoose.Types.ObjectId();
+  // Move unpaid dues onto this order first, so two checkouts can't both collect
+  // them, and give them back if the order isn't saved.
+  const dues = await duesService.claim(user._id, _id);
+  let priced;
+  try {
+    priced = await quoteItems(items, { user, usePoints, address, strict: true, paymentMethod, dues });
+  } catch (err) {
+    await duesService.reopen(_id);
+    throw err;
+  }
+  // Only the order's own fields are saved.
+  const { points: _points, pointsToEarn, delivery, offer: _offer, dues: _dues, cod: _cod, ...quote } = priced;
 
   // Spend the points first so the balance can't be used twice, and give them
   // back if the order can't be saved.
-  const _id = new mongoose.Types.ObjectId();
-  if (quote.pointsRedeemed) await loyalty.redeem(user._id, quote.pointsRedeemed, _id);
+  if (quote.pointsRedeemed) {
+    try {
+      await loyalty.redeem(user._id, quote.pointsRedeemed, _id);
+    } catch (err) {
+      await duesService.reopen(_id);
+      throw err;
+    }
+  }
 
   let order;
   try {
@@ -133,6 +180,7 @@ async function createOrder({ user, items, addressId, note, paymentMethod, paymen
     });
   } catch (err) {
     if (quote.pointsRedeemed) await loyalty.restoreForOrder({ _id }).catch(() => {});
+    await duesService.reopen(_id).catch(() => {});
     throw err;
   }
 

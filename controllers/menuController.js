@@ -76,7 +76,7 @@ async function checkBarcodeFree(barcode, id) {
   if (other) fail(409, `That barcode already belongs to "${other.name}"`);
 }
 
-// POST /api/menu  (admin)
+// POST /api/menu  (admin or staff)
 exports.addMenuItem = handle(async (req, res) => {
   const fields = pick(req.body);
   await checkBarcodeFree(fields.barcode);
@@ -85,7 +85,7 @@ exports.addMenuItem = handle(async (req, res) => {
   res.status(201).json({ success: true, message: "Item added", item });
 });
 
-// PUT /api/menu/:id  (admin) - partial updates are fine, e.g. { isAvailable: false }
+// PUT /api/menu/:id  (admin or staff) - partial updates are fine, e.g. { isAvailable: false }
 exports.updateMenuItem = handle(async (req, res) => {
   if (!isObjectId(req.params.id)) fail(404, "Item not found");
   const item = await Menu.findById(req.params.id);

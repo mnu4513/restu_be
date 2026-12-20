@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
+const { ROLES } = require("../config/constants");
 
 const userSchema = new mongoose.Schema(
   {
@@ -7,8 +8,22 @@ const userSchema = new mongoose.Schema(
     email: { type: String, unique: true, required: true, lowercase: true, trim: true },
     number: { type: Number, unique: true, required: true },
     password: { type: String, required: true, select: false },
-    role: { type: String, enum: ["user", "admin", "delivery"], default: "user", index: true },
+    // staff: adds products and bills at the counter; sees online orders but can't change them.
+    role: { type: String, enum: ROLES, default: "user", index: true },
     isActive: { type: Boolean, default: true },
+    // Part of every session token; raising it signs the user out everywhere
+    // (password change or reset, account disabled).
+    tokenVersion: { type: Number, default: 0 },
+    numberChangedAt: Date,
+    // Cash on delivery is turned off after a COD order is wasted through the
+    // customer's fault (refused at the door, cancelled after cooking). Only an admin
+    // turns it back on. `order` is the order that caused it.
+    cod: {
+      blocked: { type: Boolean, default: false },
+      reason: String,
+      order: { type: mongoose.Schema.Types.ObjectId, ref: "Order" },
+      at: Date,
+    },
   },
   { timestamps: true }
 );
@@ -40,6 +55,7 @@ userSchema.methods.toPublic = function () {
     number: this.number,
     role: this.role,
     isActive: this.isActive,
+    codBlocked: !!this.cod?.blocked,
     createdAt: this.createdAt,
   };
 };

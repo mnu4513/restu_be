@@ -2,9 +2,11 @@ const User = require("../models/User");
 const Order = require("../models/Order");
 const Menu = require("../models/Menu");
 const { handle, fail, isObjectId, escapeRegex } = require("../utils/http");
-const { ORDER_STATUSES, ORDER_TRANSITIONS } = require("../config/constants");
+const { ORDER_STATUSES, ORDER_TRANSITIONS, ROLES, FAILED_DELIVERY_REASONS } = require("../config/constants");
+const dues = require("../services/dues");
+const Due = require("../models/Due");
 const { loadOrder, POPULATE, notifyStatusChange } = require("../services/orderService");
-const { emitOrderUpdate, emitOrderRemoved } = require("../socket");
+const { emitOrderUpdate, emitOrderRemoved, disconnectUser } = require("../socket");
 const { refundIfPaid } = require("../services/payments");
 const loyalty = require("../services/loyalty");
 const { heldByRider, collectedVia, upiToCheck } = require("../services/cash");
@@ -22,13 +24,18 @@ exports.getStats = handle(async (_req, res) => {
   const weekAgo = new Date(today.getTime() - 6 * 86400000);
   const monthAgo = new Date(today.getTime() - 29 * 86400000);
   const live = { status: { $ne: "Cancelled" } };
+  const online = { channel: { $ne: "counter" } };
 
-  const [todayAgg, byStatus, daily, topItems, customers, riders, menuCounts, recent, held, unchecked] = await Promise.all([
+  const [todayAgg, counterToday, byStatus, daily, topItems, customers, riders, menuCounts, recent, held, unchecked] = await Promise.all([
     Order.aggregate([
       { $match: { ...live, createdAt: { $gte: today } } },
       { $group: { _id: null, revenue: { $sum: "$totalPrice" }, orders: { $sum: 1 } } },
     ]),
-    Order.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
+    Order.aggregate([
+      { $match: { ...live, channel: "counter", createdAt: { $gte: today } } },
+      { $group: { _id: "$counter.paidVia", revenue: { $sum: "$totalPrice" }, bills: { $sum: 1 } } },
+    ]),
+    Order.aggregate([{ $match: online }, { $group: { _id: "$status", count: { $sum: 1 } } }]),
     Order.aggregate([
       { $match: { ...live, createdAt: { $gte: weekAgo } } },
       {
@@ -66,7 +73,7 @@ exports.getStats = handle(async (_req, res) => {
         },
       },
     ]),
-    Order.find().populate(POPULATE).sort({ createdAt: -1 }).limit(6),
+    Order.find(online).populate(POPULATE).sort({ createdAt: -1 }).limit(6),
     heldByRider(),
     Order.aggregate([{ $match: upiToCheck() }, { $group: { _id: null, amount: { $sum: "$totalPrice" }, orders: { $sum: 1 } } }]),
   ]);
@@ -86,7 +93,13 @@ exports.getStats = handle(async (_req, res) => {
 
   res.json({
     success: true,
+    // Revenue and orders include counter sales; `counter` breaks those out.
     today: { revenue: todayAgg[0]?.revenue || 0, orders: todayAgg[0]?.orders || 0 },
+    counter: {
+      revenue: Math.round(counterToday.reduce((s, c) => s + c.revenue, 0) * 100) / 100,
+      bills: counterToday.reduce((s, c) => s + c.bills, 0),
+      byMethod: Object.fromEntries(counterToday.map((c) => [c._id, Math.round(c.revenue * 100) / 100])),
+    },
     statusCounts,
     activeOrders: statusCounts.Pending + statusCounts.Accepted + statusCounts.Preparing + statusCounts["Out for Delivery"],
     series,
@@ -123,11 +136,16 @@ exports.getUsers = handle(async (req, res) => {
   ]);
   const byId = new Map(counts.map((c) => [c._id.toString(), c]));
   const points = await loyalty.balances(users.map((u) => u._id));
+  const owed = await Due.aggregate([
+    { $match: { user: { $in: users.map((u) => u._id) }, status: "open" } },
+    { $group: { _id: "$user", amount: { $sum: "$amount" } } },
+  ]);
+  const duesBy = new Map(owed.map((d) => [d._id.toString(), Math.round(d.amount * 100) / 100]));
   res.json({
     success: true,
     users: users.map((u) => {
       const id = u._id.toString();
-      return { ...u.toPublic(), orders: byId.get(id)?.orders || 0, spent: byId.get(id)?.spent || 0, points: points.get(id) || 0 };
+      return { ...u.toPublic(), orders: byId.get(id)?.orders || 0, spent: byId.get(id)?.spent || 0, points: points.get(id) || 0, dues: duesBy.get(id) || 0, codReason: u.cod?.blocked ? u.cod.reason : undefined };
     }),
   });
 });
@@ -156,11 +174,15 @@ exports.updateUser = handle(async (req, res) => {
   const user = await User.findById(req.params.id);
   if (!user) fail(404, "User not found");
   if (req.body.role !== undefined) {
-    if (!["user", "delivery", "admin"].includes(req.body.role)) fail(400, "Unknown role");
+    if (!ROLES.includes(req.body.role)) fail(400, "Unknown role");
     user.role = req.body.role;
   }
   if (req.body.isActive !== undefined) user.isActive = Boolean(req.body.isActive);
+  const accessChanged = user.isModified("role") || user.isModified("isActive");
+  // Disabling signs them out everywhere, including tokens already handed out.
+  if (user.isModified("isActive") && !user.isActive) user.tokenVersion = (user.tokenVersion || 0) + 1;
   await user.save();
+  if (accessChanged) disconnectUser(user._id);
   res.json({ success: true, user: user.toPublic() });
 });
 
@@ -168,7 +190,8 @@ exports.updateUser = handle(async (req, res) => {
 exports.getOrders = handle(async (req, res) => {
   const page = Math.max(1, parseInt(req.query.page, 10) || 1);
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
-  const query = {};
+  // Counter sales have their own page (/api/counter/bills).
+  const query = { channel: { $ne: "counter" } };
 
   const status = String(req.query.status || "");
   if (status === "active") query.status = { $in: ["Pending", "Accepted", "Preparing", "Out for Delivery"] };
@@ -177,7 +200,7 @@ exports.getOrders = handle(async (req, res) => {
   const q = String(req.query.q || req.query.search || "").trim();
   if (q) {
     if (isObjectId(q)) {
-      query.$or = [{ _id: q }, { user: q }];
+      query.$or = [{ _id: q }, { user: q }, { deliveryPerson: q }];
     } else {
       const rx = new RegExp(escapeRegex(q), "i");
       const users = await User.find({ $or: [{ name: rx }, { email: rx }] }).select("_id");
@@ -201,9 +224,13 @@ exports.updateStatus = handle(async (req, res) => {
   if (!isObjectId(req.params.id)) fail(404, "Order not found");
   const order = await loadOrder(req.params.id);
   if (!order) fail(404, "Order not found");
+  if (order.channel === "counter") fail(400, "Counter bills are cancelled from the Counter page");
   if (!(ORDER_TRANSITIONS[order.status] || []).includes(status)) {
     fail(400, `An order that is ${order.status} can't be moved to ${status}`);
   }
+  // The customer asked to cancel after the kitchen started: charge the wasted food.
+  const customerFault = status === "Cancelled" && req.body.customerFault === true;
+  if (customerFault && !["Accepted", "Preparing"].includes(order.status)) fail(400, "Only an order the kitchen has started can be charged");
 
   order.status = status;
   let note;
@@ -228,11 +255,22 @@ exports.updateStatus = handle(async (req, res) => {
   if (status === "Cancelled" && order.paymentMethod === "cod") {
     if (!(await upi.checkUpi(order))) await upi.closeRequest(order.upiRequest);
   }
+  if (customerFault) {
+    const charged = await dues.chargeForWaste(order, {
+      reason: "Cancelled after the kitchen started",
+      dispatched: ["Picked Up", "Out for Delivery"].includes(order.deliveryStatus),
+      by: req.user._id,
+    });
+    note = `Customer cancelled after the kitchen started; charged ₹${charged} for the food${order.paymentMethod === "cod" ? ", added to their next order. Cash on delivery turned off" : ""}`;
+  }
   order.history.push({ status, by: "admin", note });
-  if (status === "Cancelled") await refundIfPaid(order, "admin");
+  if (status === "Cancelled" && !customerFault) await refundIfPaid(order, "admin");
   const rider = order.deliveryPerson?._id;
   await order.save();
-  if (status === "Cancelled") await loyalty.restoreForOrder(order);
+  if (status === "Cancelled") {
+    await loyalty.restoreForOrder(order);
+    await dues.reopen(order._id);
+  }
   if (status === "Delivered") await loyalty.creditForOrder(order);
 
   const full = await loadOrder(order._id);
@@ -247,10 +285,12 @@ exports.assignDelivery = handle(async (req, res) => {
   if (!isObjectId(req.params.id)) fail(404, "Order not found");
   const order = await Order.findById(req.params.id);
   if (!order) fail(404, "Order not found");
+  if (order.channel === "counter") fail(400, "Counter sales aren't delivered");
   if (["Delivered", "Cancelled"].includes(order.status)) fail(400, "This order is already closed");
   if (["Picked Up", "Out for Delivery"].includes(order.deliveryStatus)) {
     fail(400, "The rider already has this order. It can't be reassigned now");
   }
+  if (order.deliveryStatus === "Failed") fail(400, "This delivery failed. Close the order first");
 
   const previous = order.deliveryPerson?.toString();
   const riderId = req.body.deliveryPersonId;
@@ -275,4 +315,119 @@ exports.assignDelivery = handle(async (req, res) => {
   emitOrderUpdate(full);
   if (previous && previous !== String(riderId || "")) emitOrderRemoved(previous, order._id);
   res.json({ success: true, message: riderId ? "Rider assigned" : "Rider removed", order: full });
+});
+
+const ON_THE_ROAD = ["Picked Up", "Out for Delivery"];
+const OPEN_STATUSES = ["Pending", "Accepted", "Preparing", "Out for Delivery"];
+
+// GET /api/admin/riders (admin or staff) -> each rider with the open orders they
+// hold, plus the open orders no rider has yet.
+exports.getRiders = handle(async (_req, res) => {
+  const [riders, open] = await Promise.all([
+    User.find({ role: "delivery" }).sort({ name: 1 }),
+    Order.find({ channel: { $ne: "counter" }, status: { $in: OPEN_STATUSES } }).populate(POPULATE).sort({ createdAt: 1 }),
+  ]);
+  const byRider = new Map();
+  const waiting = [];
+  for (const o of open) {
+    const id = o.deliveryPerson?._id?.toString();
+    if (!id || o.deliveryStatus === "Rejected") waiting.push(o);
+    else byRider.set(id, [...(byRider.get(id) || []), o]);
+  }
+  // Delivered today, by rider, as a sense of each rider's day.
+  const today = startOfDay();
+  const done = await Order.aggregate([
+    { $match: { deliveryPerson: { $ne: null }, status: "Delivered", deliveryDeliveredAt: { $gte: today } } },
+    { $group: { _id: "$deliveryPerson", count: { $sum: 1 } } },
+  ]);
+  const doneBy = new Map(done.map((d) => [d._id.toString(), d.count]));
+  const list = riders
+    .map((r) => {
+      const orders = byRider.get(r._id.toString()) || [];
+      const onRoad = orders.filter((o) => ON_THE_ROAD.includes(o.deliveryStatus)).length;
+      return {
+        _id: r._id,
+        name: r.name,
+        number: r.number,
+        isActive: r.isActive !== false,
+        // busy: carrying an order; assigned: has orders but none picked up; free: nothing open
+        state: onRoad ? "busy" : orders.length ? "assigned" : "free",
+        orders,
+        deliveredToday: doneBy.get(r._id.toString()) || 0,
+      };
+    })
+    // Disabled riders only appear while they still hold an order.
+    .filter((r) => r.isActive || r.orders.length);
+  res.json({ success: true, riders: list, waiting });
+});
+
+// PUT /api/admin/orders/:id/failed-delivery { charge, reason?, note? }
+// Closes an order the rider couldn't hand over (reported by the rider, or by the
+// admin with a reason). charge: true bills the customer for the wasted food (the
+// kitchen items and the delivery fee) and, for cash on delivery, turns it off.
+exports.failedDelivery = handle(async (req, res) => {
+  if (!isObjectId(req.params.id)) fail(404, "Order not found");
+  const order = await loadOrder(req.params.id);
+  if (!order) fail(404, "Order not found");
+  if (order.channel === "counter") fail(400, "Counter sales aren't delivered");
+  if (["Delivered", "Cancelled"].includes(order.status)) fail(400, "This order is already closed");
+  if (order.deliveryStatus !== "Failed") {
+    if (order.status !== "Out for Delivery") fail(400, "Only an order that is out for delivery can be marked as not delivered");
+    const reason = String(req.body.reason || "");
+    if (!FAILED_DELIVERY_REASONS[reason]) fail(400, "Say why it couldn't be delivered");
+    order.deliveryStatus = "Failed";
+    order.deliveryFailure = { reason, note: String(req.body.note || "").trim().slice(0, 200), at: new Date() };
+  }
+  if (order.paymentMethod === "cod") {
+    if (await upi.checkUpi(order)) {
+      await order.save();
+      fail(400, "Razorpay shows the customer paid by UPI for this order, so it can't be marked as not delivered");
+    }
+    await upi.closeRequest(order.upiRequest);
+  }
+
+  const charge = req.body.charge === true;
+  const label = FAILED_DELIVERY_REASONS[order.deliveryFailure.reason] || "Not delivered";
+  order.status = "Cancelled";
+  order.set("deliveryFailure.decision", charge ? "charged" : "waived");
+  order.set("deliveryFailure.decidedBy", req.user._id);
+  order.set("deliveryFailure.decidedAt", new Date());
+  let note = `Not delivered: ${label.toLowerCase()}. No charge`;
+  if (charge) {
+    const amount = await dues.chargeForWaste(order, { reason: label, dispatched: true, by: req.user._id });
+    note = `Not delivered: ${label.toLowerCase()}. Customer charged ₹${amount} for the food and delivery${order.paymentMethod === "cod" ? ", added to their next order. Cash on delivery turned off" : ""}`;
+  } else {
+    await refundIfPaid(order, "admin");
+  }
+  order.history.push({ status: "Cancelled", by: "admin", note });
+  const rider = order.deliveryPerson?._id;
+  await order.save();
+  await loyalty.restoreForOrder(order);
+  await dues.reopen(order._id);
+
+  const full = await loadOrder(order._id);
+  emitOrderUpdate(full);
+  if (rider) emitOrderRemoved(rider, order._id);
+  notifyStatusChange(full);
+  res.json({ success: true, order: full });
+});
+
+// PUT /api/admin/users/:id/cod { allowed: true } - turns cash on delivery back on
+exports.allowCod = handle(async (req, res) => {
+  if (!isObjectId(req.params.id)) fail(404, "User not found");
+  const user = await User.findById(req.params.id);
+  if (!user) fail(404, "User not found");
+  if (req.body.allowed !== true) fail(400, "Nothing to change");
+  user.cod = { blocked: false };
+  await user.save();
+  res.json({ success: true, user: { ...user.toPublic(), dues: (await dues.openFor(user._id)).amount } });
+});
+
+// POST /api/admin/users/:id/dues/waive - cancels everything the customer owes
+exports.waiveDues = handle(async (req, res) => {
+  if (!isObjectId(req.params.id)) fail(404, "User not found");
+  const user = await User.findById(req.params.id);
+  if (!user) fail(404, "User not found");
+  const { modifiedCount } = await dues.waiveAll(user._id, req.user._id);
+  res.json({ success: true, waived: modifiedCount, user: { ...user.toPublic(), dues: 0 } });
 });

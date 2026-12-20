@@ -1,5 +1,5 @@
 const mongoose = require("mongoose");
-const { ORDER_STATUSES, DELIVERY_STATUSES, PAYMENT_METHODS, COLLECTED_VIA } = require("../config/constants");
+const { ORDER_STATUSES, DELIVERY_STATUSES, PAYMENT_METHODS, COLLECTED_VIA, COUNTER, FAILED_DELIVERY_REASONS } = require("../config/constants");
 
 // Each item keeps a copy of its name, price and picture at the time of the order,
 // so past orders and invoices stay correct after the menu changes.
@@ -19,7 +19,7 @@ const historySchema = new mongoose.Schema(
   {
     status: String,
     note: String,
-    by: { type: String, enum: ["customer", "admin", "delivery", "system"], default: "system" },
+    by: { type: String, enum: ["customer", "admin", "staff", "delivery", "system"], default: "system" },
     at: { type: Date, default: Date.now },
   },
   { _id: false }
@@ -27,7 +27,20 @@ const historySchema = new mongoose.Schema(
 
 const orderSchema = new mongoose.Schema(
   {
+    // Counter sales have a user only when the customer gave a phone number that
+    // matches their account (so they earn points).
     user: { type: mongoose.Schema.Types.ObjectId, ref: "User", index: true },
+    // "counter": sold in the store, already paid and handed over. Orders from before
+    // this field have none and are online orders, so query with { $ne: "counter" }.
+    channel: { type: String, enum: ["online", "counter"], default: "online" },
+    counter: {
+      billedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      paidVia: { type: String, enum: COUNTER.paidVia },
+      cashGiven: Number, // cash: what the customer handed over, for the change
+      reference: String, // upi / card: optional transaction reference
+      phone: String, // as typed, even when it matched no account
+      cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    },
     items: [orderItemSchema],
 
     subtotal: Number,
@@ -39,6 +52,10 @@ const orderSchema = new mongoose.Schema(
     pointsRedeemed: { type: Number, default: 0 },
     // Points this order earns; credited when it is delivered.
     pointsEarned: { type: Number, default: 0 },
+    // Taken off for paying online (PRICING.prepaidOffer), already off totalPrice.
+    prepaidDiscount: { type: Number, default: 0 },
+    // Unpaid charges from earlier wasted orders, added to totalPrice (see models/Due).
+    duesCollected: { type: Number, default: 0 },
     totalPrice: Number,
     note: { type: String, trim: true, maxlength: 300, default: "" },
 
@@ -53,6 +70,18 @@ const orderSchema = new mongoose.Schema(
     deliveryPickedUpAt: { type: Date, default: null },
     deliveryOutAt: { type: Date, default: null },
     deliveryDeliveredAt: { type: Date, default: null },
+    // The rider couldn't hand the order over. An admin then cancels it, charging the
+    // customer (decision "charged") or not ("waived").
+    deliveryFailure: {
+      reason: { type: String, enum: Object.keys(FAILED_DELIVERY_REASONS) },
+      note: String,
+      at: Date,
+      decision: { type: String, enum: ["charged", "waived"] },
+      decidedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      decidedAt: Date,
+    },
+    // What the customer was charged for food wasted on this order, if anything.
+    wasteCharge: { type: Number, default: 0 },
 
     deliveryAddress: {
       label: String,
@@ -70,8 +99,9 @@ const orderSchema = new mongoose.Schema(
       paymentId: String,
       signature: String,
       // "Paid" for online orders; "Pending" for cash on delivery until delivered.
-      status: String, // Paid | Pending | Refunded | Refund failed
+      status: String, // Paid | Pending | Refunded | Partly refunded | Refund failed
       refundId: String,
+      refundedAmount: Number,
       refundedAt: Date,
     },
 
@@ -114,6 +144,8 @@ const orderSchema = new mongoose.Schema(
 );
 
 orderSchema.index({ createdAt: -1 });
+orderSchema.index({ channel: 1, createdAt: -1 });
+orderSchema.index({ "counter.billedBy": 1, createdAt: -1 });
 orderSchema.index({ deliveryPerson: 1, paymentMethod: 1, deliveryStatus: 1, cashHandover: 1 });
 // A Razorpay order can create one of our orders, never two.
 orderSchema.index(

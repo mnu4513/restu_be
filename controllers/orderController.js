@@ -5,14 +5,17 @@ const { createOrder, quoteItems, addressFor, loadOrder, POPULATE, notifyStatusCh
 const { emitOrderUpdate } = require("../socket");
 const { refundIfPaid } = require("../services/payments");
 const loyalty = require("../services/loyalty");
+const dues = require("../services/dues");
 const { generateInvoiceBuffer } = require("../utils/generateInvoice");
 
-// POST /api/order/quote { items, usePoints, addressId? } -> server-side prices for the bag.
+// POST /api/order/quote { items, usePoints, addressId?, paymentMethod? } -> server-side prices for the bag.
+// paymentMethod "cod" prices without the pay-online offer (default "online").
 // With a signed-in customer's addressId, delivery is priced by distance; `delivery`
 // says whether that address can be delivered to.
 exports.quote = handle(async (req, res) => {
   const address = req.user && req.body.addressId ? await addressFor(req.user._id, req.body.addressId) : null;
-  const { items, ...totals } = await quoteItems(req.body.items, { user: req.user, usePoints: req.body.usePoints, address });
+  const paymentMethod = req.body.paymentMethod === "cod" ? "cod" : "online";
+  const { items, ...totals } = await quoteItems(req.body.items, { user: req.user, usePoints: req.body.usePoints, address, paymentMethod });
   res.json({ success: true, items, ...totals });
 });
 
@@ -32,7 +35,7 @@ exports.placeCodOrder = handle(async (req, res) => {
 
 // GET /api/order/my
 exports.getMyOrders = handle(async (req, res) => {
-  const orders = await Order.find({ user: req.user._id }).populate(POPULATE).sort({ createdAt: -1 }).limit(100);
+  const orders = await Order.find({ user: req.user._id, channel: { $ne: "counter" } }).populate(POPULATE).sort({ createdAt: -1 }).limit(100);
   res.json({ success: true, orders });
 });
 
@@ -55,22 +58,23 @@ exports.cancelOrder = handle(async (req, res) => {
     fail(400, `Orders can only be cancelled within ${CANCEL_WINDOW_MINUTES} minutes of placing them`);
   }
   order.status = "Cancelled";
-  order.history.push({ status: "Cancelled", by: "customer", note: req.body.reason || "Cancelled by customer" });
+  order.history.push({ status: "Cancelled", by: "customer", note: String(req.body.reason || "").trim().slice(0, 200) || "Cancelled by customer" });
   await refundIfPaid(order, "customer");
   await order.save();
   await loyalty.restoreForOrder(order);
+  await dues.reopen(order._id);
   const full = await loadOrder(order._id);
   emitOrderUpdate(full);
   notifyStatusChange(full);
   res.json({ success: true, order: full });
 });
 
-// GET /api/order/:id/invoice -> PDF (the order's customer or an admin)
+// GET /api/order/:id/invoice -> PDF (the order's customer, an admin or staff)
 exports.getInvoice = handle(async (req, res) => {
   if (!isObjectId(req.params.id)) fail(404, "Order not found");
   const order = await loadOrder(req.params.id);
   const owner = order && order.user?._id.toString() === req.user._id.toString();
-  if (!order || (!owner && req.user.role !== "admin")) fail(404, "Order not found");
+  if (!order || (!owner && !["admin", "staff"].includes(req.user.role))) fail(404, "Order not found");
   const pdf = await generateInvoiceBuffer(order);
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", `inline; filename="invoice-${order._id.toString().slice(-6).toUpperCase()}.pdf"`);

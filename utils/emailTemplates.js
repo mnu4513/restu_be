@@ -43,9 +43,11 @@ const itemsTable = (order) => `
     )
     .join("")}
   ${order.subtotal != null ? `<tr><td style="padding:8px 0;color:#9a8f80">Subtotal</td><td style="text-align:right;color:#9a8f80">${money(order.subtotal)}</td></tr>
+  ${order.prepaidDiscount ? `<tr><td style="padding:4px 0;color:#2f5d46">Pay-online offer</td><td style="text-align:right;color:#2f5d46">−${money(order.prepaidDiscount)}</td></tr>` : ""}
   <tr><td style="padding:4px 0;color:#9a8f80">Delivery</td><td style="text-align:right;color:#9a8f80">${order.deliveryFee ? money(order.deliveryFee) : "Free"}</td></tr>
   ${order.tax ? `<tr><td style="padding:4px 0;color:#9a8f80">Taxes</td><td style="text-align:right;color:#9a8f80">${money(order.tax)}</td></tr>` : ""}
-  ${order.pointsRedeemed ? `<tr><td style="padding:4px 0;color:#2f5d46">Loyalty points used</td><td style="text-align:right;color:#2f5d46">−${money(order.pointsRedeemed)}</td></tr>` : ""}` : ""}
+  ${order.pointsRedeemed ? `<tr><td style="padding:4px 0;color:#2f5d46">Loyalty points used</td><td style="text-align:right;color:#2f5d46">−${money(order.pointsRedeemed)}</td></tr>` : ""}
+  ${order.duesCollected ? `<tr><td style="padding:4px 0;color:#9a8f80">Dues from an earlier order</td><td style="text-align:right;color:#9a8f80">${money(order.duesCollected)}</td></tr>` : ""}` : ""}
   <tr><td style="padding:12px 0;font-weight:bold;color:#1f1b16">Total</td><td style="padding:12px 0;text-align:right;font-weight:bold;color:#1f1b16">${money(order.totalPrice)}</td></tr>
 </table>`;
 
@@ -86,7 +88,15 @@ exports.adminNewOrder = (order) =>
 
 const refundCopy = (order) => {
   const status = order.paymentInfo?.status;
-  if (order.paymentMethod === "cod") return "As it was cash on delivery, nothing was charged.";
+  if (order.paymentMethod === "cod") {
+    return order.wasteCharge > 0
+      ? `As the food had been prepared, <b>${money(order.wasteCharge)}</b> will be added to your next order, which will need to be paid online. Cash on delivery is turned off for your account; contact us if you think this is a mistake.`
+      : order.wasteCharge === 0 && order.deliveryFailure?.decision === "charged"
+      ? "Cash on delivery is turned off for your account; contact us if you think this is a mistake."
+      : "As it was cash on delivery, nothing was charged.";
+  }
+  if (status === "Partly refunded") return `We've refunded <b>${money(order.paymentInfo.refundedAmount)}</b> to your original payment method; <b>${money(order.wasteCharge)}</b> was kept for the food that had been prepared.`;
+  if (order.wasteCharge > 0 && status === "Paid") return `The <b>${money(order.totalPrice)}</b> you paid covers the food that had been prepared, so there is no refund.`;
   if (status === "Refunded") return `We've refunded <b>${money(order.totalPrice)}</b> to your original payment method. It usually reaches your account in 5–7 working days.`;
   return `You paid online, so our team will refund <b>${money(order.totalPrice)}</b> to your original payment method shortly.`;
 };
@@ -106,9 +116,13 @@ exports.customerStatusChanged = (order) => {
     );
   }
   const by = [...(order.history || [])].reverse().find((h) => h.status === "Cancelled" && h.by !== "system")?.by;
+  const why = { refused: "it was refused at the door", unreachable: "our rider couldn't reach you" }[order.deliveryFailure?.reason] || "the delivery didn't go through";
+  const opening = order.deliveryFailure?.decision
+    ? `<p>We couldn't deliver order <b>#${shortId(order)}</b> (${why}), so it has been cancelled.</p>`
+    : `<p>Order <b>#${shortId(order)}</b> has been cancelled${by === "customer" ? " as you asked" : order.wasteCharge > 0 ? " as you asked us" : by === "admin" ? " by the kitchen. We're sorry we couldn't serve you this time" : ""}.</p>`;
   return layout(
     `Your order was cancelled.`,
-    `<p>Order <b>#${shortId(order)}</b> has been cancelled${by === "customer" ? " as you asked" : by === "admin" ? " by the kitchen. We're sorry we couldn't serve you this time" : ""}.</p>
+    `${opening}
      <p>${refundCopy(order)}</p>
      ${order.pointsRedeemed ? `<p>The ${order.pointsRedeemed} loyalty points you used are back in your account.</p>` : ""}
      ${itemsTable(order)}

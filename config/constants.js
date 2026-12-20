@@ -64,9 +64,12 @@ const DELIVERY_STATUSES = [
   "Picked Up",
   "Out for Delivery",
   "Delivered",
+  // The rider couldn't hand it over (refused, not reachable); an admin decides what happens.
+  "Failed",
 ];
 
-const PAYMENT_METHODS = ["cod", "online"];
+// "counter" is a sale made in the store (see COUNTER below).
+const PAYMENT_METHODS = ["cod", "online", "counter"];
 // How a cash-on-delivery customer paid at the door. Cash stays with the rider until
 // handed over; UPI goes straight to the restaurant's account.
 const COLLECTED_VIA = ["cash", "upi"];
@@ -88,6 +91,8 @@ const PRICING = {
     bigOrderFarFee: num(process.env.BIG_ORDER_FAR_FEE, 15),
   },
   minOrder: num(process.env.MIN_ORDER, 99),
+  // Paying online takes `percent` off the items total from `from` upwards.
+  prepaidOffer: { percent: num(process.env.PREPAID_OFF_PERCENT, 5), from: num(process.env.PREPAID_OFF_FROM, 600) },
   // Packaging/handling, as a percentage of the item subtotal. 0 = no tax line.
   taxPercent: num(process.env.TAX_PERCENT, 0),
 };
@@ -104,9 +109,34 @@ const LOYALTY = {
   maxRedeemPercent: num(process.env.POINTS_MAX_REDEEM_PERCENT, 50),
   // Points given back after a cancelled order stay valid at least this long.
   restoreMinDays: 3,
+  // Every `milestoneEvery`-th delivered order whose items total reaches earnAbove
+  // gives `milestonePoints` bonus points (counter sales don't count).
+  milestoneEvery: num(process.env.MILESTONE_EVERY, 10),
+  milestonePoints: num(process.env.MILESTONE_POINTS, 100),
+  milestoneValidDays: num(process.env.MILESTONE_VALID_DAYS, 30),
+};
+
+// Why the rider couldn't hand an order over.
+const FAILED_DELIVERY_REASONS = { refused: "Refused at the door", unreachable: "Customer not reachable", other: "Other" };
+
+// One phone number can belong to at most `accountsPerYear` accounts in any 365
+// days (counting numbers changed away from), and an account can change its
+// number at most once every `changeEveryDays`.
+const PHONE = {
+  accountsPerYear: num(process.env.PHONE_ACCOUNTS_PER_YEAR, 2),
+  changeEveryDays: num(process.env.PHONE_CHANGE_EVERY_DAYS, 30),
 };
 
 const CANCEL_WINDOW_MINUTES = num(process.env.CANCEL_WINDOW_MINUTES, 2);
+
+const ROLES = ["user", "admin", "staff", "delivery"];
+
+// In-store sales billed by staff or an admin.
+const COUNTER = {
+  paidVia: ["cash", "upi", "card"],
+  // Staff may cancel their own bill for this long; after that only an admin can.
+  cancelMinutes: num(process.env.COUNTER_CANCEL_MINUTES, 10),
+};
 
 module.exports = {
   APP_NAME,
@@ -119,5 +149,9 @@ module.exports = {
   PRICING,
   LOYALTY,
   CANCEL_WINDOW_MINUTES,
+  ROLES,
+  COUNTER,
+  FAILED_DELIVERY_REASONS,
+  PHONE,
   subCategoriesOf: (category) => Object.keys(CATEGORIES[category]?.subCategories || {}),
 };

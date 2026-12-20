@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const crypto = require("crypto");
 const Order = require("../models/Order");
+const PaymentClaim = require("../models/PaymentClaim");
 const { protect, customer } = require("../middleware/authMiddleware");
 const { handle, fail } = require("../utils/http");
 const { quoteItems, addressFor, createOrder, loadOrder } = require("../services/orderService");
@@ -51,16 +52,39 @@ router.post("/verify", protect, customer, requireRazorpay, handle(async (req, re
 
   // The same payment may be confirmed twice (e.g. a retried request).
   const existing = await Order.findOne({ "paymentInfo.orderId": orderId });
-  if (existing) return res.json({ success: true, order: await loadOrder(existing._id) });
+  if (existing) {
+    if (existing.user.toString() !== req.user._id.toString()) fail(400, "This payment belongs to another account");
+    return res.json({ success: true, order: await loadOrder(existing._id) });
+  }
 
   const rp = await razorpay.orders.fetch(orderId);
   if (rp.notes?.userId !== req.user._id.toString()) fail(400, "This payment belongs to another account");
   const points = Number(rp.notes?.points) || 0;
 
+  // Ask Razorpay about the payment itself: it must belong to this order, be
+  // captured (or authorized) and not refunded. An order's amount_paid stays the
+  // same after a refund, so it alone can't tell.
+  const payment = await razorpay.payments.fetch(paymentId);
+  if (payment.order_id !== orderId) fail(400, "This payment doesn't match the order");
+  if (!["captured", "authorized"].includes(payment.status) || Number(payment.amount_refunded) > 0) {
+    fail(400, "This payment was refunded or didn't go through");
+  }
+
+  // Only one verify call may act on a payment, ever.
+  try {
+    await PaymentClaim.create({ rzpOrderId: orderId, user: req.user._id });
+  } catch (err) {
+    if (err.code !== 11000) throw err;
+    const claim = await PaymentClaim.findOne({ rzpOrderId: orderId });
+    if (claim?.order) return res.json({ success: true, order: await loadOrder(claim.order) });
+    if (claim?.state === "refunded") fail(400, "This payment was already refunded because the order couldn't be placed. Please order again");
+    fail(409, "This payment is already being confirmed. Please wait a moment and check My orders");
+  }
+
   try {
     const address = await addressFor(req.user._id, req.body.addressId);
     const { totalPrice } = await quoteItems(req.body.items, { user: req.user, usePoints: points, address, strict: true });
-    if (rp.amount_paid < toPaise(totalPrice)) fail(409, "Prices changed while you were paying");
+    if (Number(payment.amount) < toPaise(totalPrice)) fail(409, "Prices changed while you were paying");
     const order = await createOrder({
       user: req.user,
       items: req.body.items,
@@ -70,13 +94,16 @@ router.post("/verify", protect, customer, requireRazorpay, handle(async (req, re
       paymentInfo: { orderId, paymentId, signature, status: "Paid" },
       usePoints: points,
     });
+    await PaymentClaim.updateOne({ rzpOrderId: orderId }, { state: "placed", order: order._id });
     res.status(201).json({ success: true, order });
   } catch (err) {
-    // The customer has paid but no order was made: give the money back.
+    // The customer has paid but no order was made: give the money back. The claim
+    // stays, marked refunded, so this payment can't be used again.
     const saved = await Order.exists({ "paymentInfo.orderId": orderId }).catch(() => true);
-    if (!saved && rp.amount_paid > 0) {
+    if (!saved) await PaymentClaim.updateOne({ rzpOrderId: orderId }, { state: "refunded", note: err.message }).catch(() => {});
+    if (!saved && Number(payment.amount) > 0) {
       try {
-        await razorpay.payments.refund(paymentId, { amount: rp.amount_paid, notes: { reason: "order not placed" } });
+        await razorpay.payments.refund(paymentId, { amount: Number(payment.amount), notes: { reason: "order not placed" } });
         err.message = `${err.message}. Your payment has been refunded and should reach you in 5–7 working days.`;
       } catch (refundErr) {
         if (!/fully refunded/i.test(refundErr?.error?.description || "")) {

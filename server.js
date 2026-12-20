@@ -6,7 +6,7 @@ const morgan = require("morgan");
 const connectDB = require("./config/db");
 const { initSocket } = require("./socket");
 const { errorHandler } = require("./utils/http");
-const { APP_NAME, CATEGORIES, PRICING, LOYALTY, CANCEL_WINDOW_MINUTES } = require("./config/constants");
+const { APP_NAME, CATEGORIES, PRICING, LOYALTY, CANCEL_WINDOW_MINUTES, COUNTER } = require("./config/constants");
 
 for (const key of ["MONGO_URI", "JWT_SECRET"]) {
   if (!process.env[key]) {
@@ -23,13 +23,23 @@ const app = express();
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
 app.use(cors({ origin: corsOrigin }));
+// The API only returns JSON and PDFs; nothing of it should be sniffed or framed.
+app.use((_req, res, next) => {
+  res.set({
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Resource-Policy": "cross-origin",
+  });
+  next();
+});
 app.use(express.json({ limit: "200kb" }));
 app.use(morgan(process.env.NODE_ENV === "production" ? "tiny" : "dev"));
 
 app.get("/", (_req, res) => res.send(`${APP_NAME} API is running`));
 app.get("/api/health", (_req, res) => res.json({ ok: true }));
 app.get("/api/meta", (_req, res) =>
-  res.json({ appName: APP_NAME, categories: CATEGORIES, pricing: PRICING, loyalty: LOYALTY, cancelWindowMinutes: CANCEL_WINDOW_MINUTES })
+  res.json({ appName: APP_NAME, categories: CATEGORIES, pricing: PRICING, loyalty: LOYALTY, cancelWindowMinutes: CANCEL_WINDOW_MINUTES, counter: COUNTER })
 );
 
 app.use("/api/auth", require("./routes/authRoutes"));
@@ -37,6 +47,7 @@ app.use("/api/menu", require("./routes/menuRoutes"));
 app.use("/api/order", require("./routes/orderRoutes"));
 app.use("/api/addresses", require("./routes/addressRoutes"));
 app.use("/api/admin", require("./routes/adminRoutes"));
+app.use("/api/counter", require("./routes/counterRoutes"));
 app.use("/api/delivery", require("./routes/deliveryRoutes"));
 app.use("/api/payment", require("./routes/paymentRoutes"));
 app.use("/api/image", require("./routes/imageRoutes"));

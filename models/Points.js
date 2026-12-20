@@ -7,7 +7,9 @@ const mongoose = require("mongoose");
 const pointsSchema = new mongoose.Schema(
   {
     user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
-    kind: { type: String, enum: ["welcome", "earn", "redeem", "restore", "adjust"], required: true },
+    kind: { type: String, enum: ["welcome", "earn", "redeem", "restore", "adjust", "milestone"], required: true },
+    // milestone: which one (1 = the first 10 orders, 2 = 20, ...).
+    milestone: Number,
     points: { type: Number, required: true }, // positive for credits, negative for debits
     remaining: { type: Number, default: 0 },
     expiresAt: Date,
@@ -23,6 +25,7 @@ const pointsSchema = new mongoose.Schema(
 pointsSchema.index({ user: 1, expiresAt: 1, remaining: 1 });
 // At most one welcome bonus per user and one earn / redeem / restore per order.
 pointsSchema.index({ user: 1, kind: 1 }, { unique: true, partialFilterExpression: { kind: "welcome" } });
+pointsSchema.index({ user: 1, milestone: 1 }, { unique: true, partialFilterExpression: { kind: "milestone" } });
 pointsSchema.index({ order: 1, kind: 1 }, { unique: true, partialFilterExpression: { order: { $type: "objectId" } } });
 
 module.exports = mongoose.model("Points", pointsSchema);

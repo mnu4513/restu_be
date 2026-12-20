@@ -50,7 +50,30 @@ exports.getMenuItem = handle(async (req, res) => {
 const FIELDS = [
   "name", "description", "thumbnail", "images", "price", "discount", "category",
   "subCategory", "isAvailable", "isVeg", "isFeatured", "unit", "prepTime", "barcode",
+  "sizes", "options",
 ];
+
+// Sizes and option groups as the editor sends them: existing ones keep their _id,
+// so a customer's bag (which refers to them by id) stays valid after an edit.
+const keepId = (o) => (o?._id && isObjectId(String(o._id)) ? { _id: String(o._id) } : {});
+const cleanSizes = (list) => {
+  if (!Array.isArray(list)) fail(400, "Sizes must be a list");
+  return list.map((s) => ({ ...keepId(s), name: String(s?.name || "").trim(), price: Number(s?.price) }));
+};
+const cleanOptions = (list) => {
+  if (!Array.isArray(list)) fail(400, "Options must be a list");
+  return list.map((g) => {
+    if (!Array.isArray(g?.choices)) fail(400, "Each option group needs a list of choices");
+    return {
+      ...keepId(g),
+      name: String(g.name || "").trim(),
+      multi: g.multi === true,
+      required: g.required === true,
+      max: g.multi === true && Number(g.max) > 0 ? Math.floor(Number(g.max)) : undefined,
+      choices: g.choices.map((c) => ({ ...keepId(c), name: String(c?.name || "").trim(), price: Number(c?.price) || 0 })),
+    };
+  });
+};
 
 const pick = (body) => {
   const out = {};
@@ -59,6 +82,8 @@ const pick = (body) => {
   if (out.discount !== undefined) out.discount = Number(out.discount || 0);
   if (out.prepTime !== undefined) out.prepTime = Number(out.prepTime || 0);
   if (out.images !== undefined && !Array.isArray(out.images)) fail(400, "Images must be a list");
+  if (out.sizes !== undefined) out.sizes = cleanSizes(out.sizes);
+  if (out.options !== undefined) out.options = cleanOptions(out.options);
   for (const b of ["isAvailable", "isVeg", "isFeatured"]) {
     if (out[b] !== undefined && typeof out[b] !== "boolean") fail(400, `${b} must be true or false`);
   }

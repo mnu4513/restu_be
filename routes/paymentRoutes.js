@@ -6,26 +6,31 @@ const { protect, customer } = require("../middleware/authMiddleware");
 const { handle, fail } = require("../utils/http");
 const { quoteItems, addressFor, createOrder, loadOrder } = require("../services/orderService");
 const { APP_NAME } = require("../config/constants");
+const hours = require("../services/hours");
+const { normalize: normalizeCoupon } = require("../services/coupons");
 
 const { razorpay, toPaise } = require("../services/payments");
 
 const requireRazorpay = (_req, _res, next) =>
   razorpay ? next() : next(Object.assign(new Error("Online payment isn't set up"), { status: 503 }));
 
-// POST /api/payment/create-order { items, addressId, usePoints } - the amount is always worked out here
+// POST /api/payment/create-order { items, addressId, usePoints, coupon? } - the amount is always worked out here.
+// The coupon and points are kept on the Razorpay order, so /verify prices it the same way.
 router.post("/create-order", protect, customer, requireRazorpay, handle(async (req, res) => {
+  await hours.assertOpen();
   const address = await addressFor(req.user._id, req.body.addressId);
-  const { totalPrice, pointsRedeemed } = await quoteItems(req.body.items, {
+  const { totalPrice, pointsRedeemed, coupon } = await quoteItems(req.body.items, {
     user: req.user,
     usePoints: req.body.usePoints === true,
     address,
     strict: true,
+    coupon: req.body.coupon || undefined,
   });
   const rp = await razorpay.orders.create({
     amount: toPaise(totalPrice),
     currency: "INR",
     receipt: `rcpt_${Date.now()}`,
-    notes: { userId: req.user._id.toString(), points: String(pointsRedeemed || 0) },
+    notes: { userId: req.user._id.toString(), points: String(pointsRedeemed || 0), coupon: coupon?.applied ? coupon.code : "" },
   });
   res.json({
     success: true,
@@ -60,6 +65,7 @@ router.post("/verify", protect, customer, requireRazorpay, handle(async (req, re
   const rp = await razorpay.orders.fetch(orderId);
   if (rp.notes?.userId !== req.user._id.toString()) fail(400, "This payment belongs to another account");
   const points = Number(rp.notes?.points) || 0;
+  const couponCode = rp.notes?.coupon ? normalizeCoupon(rp.notes.coupon) : undefined;
 
   // Ask Razorpay about the payment itself: it must belong to this order, be
   // captured (or authorized) and not refunded. An order's amount_paid stays the
@@ -83,7 +89,7 @@ router.post("/verify", protect, customer, requireRazorpay, handle(async (req, re
 
   try {
     const address = await addressFor(req.user._id, req.body.addressId);
-    const { totalPrice } = await quoteItems(req.body.items, { user: req.user, usePoints: points, address, strict: true });
+    const { totalPrice } = await quoteItems(req.body.items, { user: req.user, usePoints: points, address, strict: true, coupon: couponCode });
     if (Number(payment.amount) < toPaise(totalPrice)) fail(409, "Prices changed while you were paying");
     const order = await createOrder({
       user: req.user,
@@ -93,6 +99,7 @@ router.post("/verify", protect, customer, requireRazorpay, handle(async (req, re
       paymentMethod: "online",
       paymentInfo: { orderId, paymentId, signature, status: "Paid" },
       usePoints: points,
+      coupon: couponCode,
     });
     await PaymentClaim.updateOne({ rzpOrderId: orderId }, { state: "placed", order: order._id });
     res.status(201).json({ success: true, order });

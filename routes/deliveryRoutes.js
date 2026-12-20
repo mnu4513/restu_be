@@ -4,6 +4,7 @@ const { protect, delivery } = require("../middleware/authMiddleware");
 
 router.use(protect, delivery);
 router.get("/dashboard", c.getDashboard);
+router.put("/location", c.updateLocation);
 router.get("/orders", c.getOrders);
 router.get("/orders/:id", c.getOrder);
 router.put("/orders/:id/accept", c.accept);

@@ -6,7 +6,7 @@ const morgan = require("morgan");
 const connectDB = require("./config/db");
 const { initSocket } = require("./socket");
 const { errorHandler } = require("./utils/http");
-const { APP_NAME, CATEGORIES, PRICING, LOYALTY, CANCEL_WINDOW_MINUTES, COUNTER } = require("./config/constants");
+const { APP_NAME, CATEGORIES, PRICING, LOYALTY, CANCEL_WINDOW_MINUTES, COUNTER, RATINGS, ITEM_OPTIONS } = require("./config/constants");
 
 for (const key of ["MONGO_URI", "JWT_SECRET"]) {
   if (!process.env[key]) {
@@ -39,7 +39,7 @@ app.use(morgan(process.env.NODE_ENV === "production" ? "tiny" : "dev"));
 app.get("/", (_req, res) => res.send(`${APP_NAME} API is running`));
 app.get("/api/health", (_req, res) => res.json({ ok: true }));
 app.get("/api/meta", (_req, res) =>
-  res.json({ appName: APP_NAME, categories: CATEGORIES, pricing: PRICING, loyalty: LOYALTY, cancelWindowMinutes: CANCEL_WINDOW_MINUTES, counter: COUNTER })
+  res.json({ appName: APP_NAME, categories: CATEGORIES, pricing: PRICING, loyalty: LOYALTY, cancelWindowMinutes: CANCEL_WINDOW_MINUTES, counter: COUNTER, ratings: RATINGS, itemOptions: ITEM_OPTIONS })
 );
 
 app.use("/api/auth", require("./routes/authRoutes"));
@@ -52,6 +52,7 @@ app.use("/api/delivery", require("./routes/deliveryRoutes"));
 app.use("/api/payment", require("./routes/paymentRoutes"));
 app.use("/api/image", require("./routes/imageRoutes"));
 app.use("/api/rewards", require("./routes/rewardsRoutes"));
+app.use("/api/store", require("./routes/storeRoutes"));
 
 app.use((req, res) => res.status(404).json({ success: false, message: `No route for ${req.method} ${req.path}` }));
 app.use(errorHandler);

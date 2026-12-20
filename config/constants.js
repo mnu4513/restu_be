@@ -138,8 +138,30 @@ const COUNTER = {
   cancelMinutes: num(process.env.COUNTER_CANCEL_MINUTES, 10),
 };
 
+// Food items can come in sizes (the size sets the price) and with option groups
+// such as extras or spice level (each choice adds its price).
+const ITEM_OPTIONS = { maxSizes: 6, maxGroups: 6, maxChoices: 12 };
+
+// Star ratings (no written reviews): a dish shows its average once it has
+// minToShow ratings. Customers rate within windowDays of delivery.
+const RATINGS = {
+  minToShow: num(process.env.RATINGS_MIN_TO_SHOW, 3),
+  windowDays: num(process.env.RATINGS_WINDOW_DAYS, 14),
+};
+
+// Online ordering opens and closes on its own at these hours (India time); admin
+// changes them in Settings, and admin or staff can close early or open late.
+const STORE_HOURS = {
+  open: process.env.STORE_OPENS || "11:00",
+  close: process.env.STORE_CLOSES || "23:00",
+  timeZoneOffsetMinutes: 330, // India, no daylight saving
+};
+
 module.exports = {
   APP_NAME,
+  ITEM_OPTIONS,
+  RATINGS,
+  STORE_HOURS,
   CATEGORIES,
   ORDER_STATUSES,
   ORDER_TRANSITIONS,

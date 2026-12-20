@@ -53,7 +53,7 @@ exports.generateInvoiceBuffer = (order) =>
 
     doc.font("Helvetica").fontSize(10).fillColor(ink);
     for (const i of order.items) {
-      const name = i.name || i.menuItem?.name || "Item";
+      const name = [i.name || i.menuItem?.name || "Item", i.variant].filter(Boolean).join(" (") + (i.variant ? ")" : "");
       const unit = i.unitPrice ?? i.menuItem?.finalPrice ?? 0;
       doc.text(name, left, y, { width: 270 });
       doc.text(String(i.quantity), 330, y, { width: 40, align: "right" })
@@ -72,6 +72,7 @@ exports.generateInvoiceBuffer = (order) =>
     if (order.subtotal != null) {
       line("Subtotal", money(order.subtotal));
       if (order.prepaidDiscount) line("Pay-online offer", `- ${money(order.prepaidDiscount)}`);
+      if (order.couponDiscount) line(`Coupon ${order.coupon?.code || ""}`.trim(), `- ${money(order.couponDiscount)}`);
       line("Delivery", order.deliveryFee ? money(order.deliveryFee) : "Free");
       if (order.tax) line("Taxes", money(order.tax));
       if (order.pointsRedeemed) line("Loyalty points used", `- ${money(order.pointsRedeemed)}`);

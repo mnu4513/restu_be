@@ -11,6 +11,11 @@ const orderItemSchema = new mongoose.Schema(
     category: String,
     unitPrice: Number,
     quantity: { type: Number, default: 1, min: 1 },
+    // What the customer picked (food with sizes or options), with the ids so the
+    // order can be added to the bag again. `variant` reads "Full · Extra cheese".
+    size: { id: mongoose.Schema.Types.ObjectId, name: String },
+    choices: [{ _id: false, id: mongoose.Schema.Types.ObjectId, group: String, name: String, price: Number }],
+    variant: String,
   },
   { _id: false }
 );
@@ -54,6 +59,9 @@ const orderSchema = new mongoose.Schema(
     pointsEarned: { type: Number, default: 0 },
     // Taken off for paying online (PRICING.prepaidOffer), already off totalPrice.
     prepaidDiscount: { type: Number, default: 0 },
+    // A coupon's saving, already off totalPrice. Never together with prepaidDiscount.
+    couponDiscount: { type: Number, default: 0 },
+    coupon: { id: { type: mongoose.Schema.Types.ObjectId, ref: "Coupon" }, code: String },
     // Unpaid charges from earlier wasted orders, added to totalPrice (see models/Due).
     duesCollected: { type: Number, default: 0 },
     totalPrice: Number,
@@ -80,6 +88,8 @@ const orderSchema = new mongoose.Schema(
       decidedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
       decidedAt: Date,
     },
+    // The rider's last known position while carrying this order (cleared on delivery).
+    riderLocation: { lat: Number, lng: Number, accuracy: Number, heading: Number, at: Date },
     // What the customer was charged for food wasted on this order, if anything.
     wasteCharge: { type: Number, default: 0 },
 
@@ -142,6 +152,12 @@ const orderSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// The rider's position is kept only while they're carrying the order.
+orderSchema.pre("save", function () {
+  const carrying = ["Picked Up", "Out for Delivery"].includes(this.deliveryStatus) && !["Delivered", "Cancelled"].includes(this.status);
+  if (!carrying && this.riderLocation?.at) this.riderLocation = undefined;
+});
 
 orderSchema.index({ createdAt: -1 });
 orderSchema.index({ channel: 1, createdAt: -1 });

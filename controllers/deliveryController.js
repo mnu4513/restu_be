@@ -7,6 +7,7 @@ const CashHandover = require("../models/CashHandover");
 const { heldByRider, collectedVia, upiToCheck } = require("../services/cash");
 const upi = require("../services/upi");
 const { FAILED_DELIVERY_REASONS } = require("../config/constants");
+const riderLocation = require("../services/riderLocation");
 
 const ACTIVE = ["Assigned", "Accepted", "Picked Up", "Out for Delivery"];
 
@@ -188,6 +189,7 @@ exports.updateStatus = handle(async (req, res) => {
   }
   if (status === "Delivered") {
     order.deliveryDeliveredAt = new Date();
+    order.riderLocation = undefined;
     order.status = "Delivered";
     let note;
     if (order.paymentMethod === "cod") {
@@ -217,8 +219,15 @@ exports.reportFailed = handle(async (req, res) => {
   }
   const note = String(req.body.note || "").trim().slice(0, 200);
   order.deliveryStatus = "Failed";
+  order.riderLocation = undefined;
   order.deliveryFailure = { reason, note, at: new Date() };
   if (order.paymentMethod === "cod") await upi.closeRequest(order.upiRequest);
   order.history.push({ status: "Delivery failed", by: "delivery", note: [FAILED_DELIVERY_REASONS[reason], note].filter(Boolean).join(": ") });
   await saveAndBroadcast(order, res, "Reported. Bring the order back to the restaurant");
+});
+
+// PUT /api/delivery/location { lat, lng, accuracy?, heading? } - from the rider app
+// while carrying an order. { sharing: false } means no order needs it now.
+exports.updateLocation = handle(async (req, res) => {
+  res.json({ success: true, ...(await riderLocation.update(req.user, req.body)) });
 });

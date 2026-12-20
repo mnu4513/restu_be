@@ -4,6 +4,7 @@ const Menu = require("../models/Menu");
 const { handle, fail, isObjectId, escapeRegex } = require("../utils/http");
 const { ORDER_STATUSES, ORDER_TRANSITIONS, ROLES, FAILED_DELIVERY_REASONS } = require("../config/constants");
 const dues = require("../services/dues");
+const coupons = require("../services/coupons");
 const Due = require("../models/Due");
 const { loadOrder, POPULATE, notifyStatusChange } = require("../services/orderService");
 const { emitOrderUpdate, emitOrderRemoved, disconnectUser } = require("../socket");
@@ -270,6 +271,7 @@ exports.updateStatus = handle(async (req, res) => {
   if (status === "Cancelled") {
     await loyalty.restoreForOrder(order);
     await dues.reopen(order._id);
+    await coupons.release(order._id);
   }
   if (status === "Delivered") await loyalty.creditForOrder(order);
 
@@ -404,6 +406,7 @@ exports.failedDelivery = handle(async (req, res) => {
   await order.save();
   await loyalty.restoreForOrder(order);
   await dues.reopen(order._id);
+  await coupons.release(order._id);
 
   const full = await loadOrder(order._id);
   emitOrderUpdate(full);

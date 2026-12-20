@@ -47,10 +47,21 @@ function emitCashUpdate(riderId) {
   io.to(["admins", `user:${riderId}`]).emit("cashUpdated", { rider: riderId.toString() });
 }
 
+// A rider's position, to the customer of an order they're carrying and the team.
+function emitRiderLocation(order, location) {
+  if (!io) return;
+  io.to(["team", `user:${idOf(order.user)}`]).emit("riderLocation", { order: idOf(order), ...location });
+}
+
+// Online ordering opened or closed (by the hours or by hand): everyone signed in.
+function emitStoreStatus(status) {
+  if (io) io.emit("storeStatus", status);
+}
+
 // Drops a user's live connections, e.g. after their account is disabled or their
 // role changes; the app reconnects and joins the rooms its role allows now.
 function disconnectUser(userId) {
   if (io && userId) io.in(`user:${userId}`).disconnectSockets(true);
 }
 
-module.exports = { initSocket, emitOrderUpdate, emitOrderRemoved, emitCashUpdate, disconnectUser };
+module.exports = { initSocket, emitOrderUpdate, emitOrderRemoved, emitCashUpdate, emitRiderLocation, emitStoreStatus, disconnectUser };

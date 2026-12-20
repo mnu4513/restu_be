@@ -12,7 +12,7 @@ const esc = (s) =>
 const money = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 const shortId = (order) => order._id.toString().slice(-6).toUpperCase();
 
-const itemName = (i) => i.name || i.menuItem?.name || "Item";
+const itemName = (i) => [i.name || i.menuItem?.name || "Item", i.variant ? `(${i.variant})` : ""].filter(Boolean).join(" ");
 const itemPrice = (i) => i.unitPrice ?? i.menuItem?.finalPrice ?? 0;
 
 const layout = (title, body) => `
@@ -44,6 +44,7 @@ const itemsTable = (order) => `
     .join("")}
   ${order.subtotal != null ? `<tr><td style="padding:8px 0;color:#9a8f80">Subtotal</td><td style="text-align:right;color:#9a8f80">${money(order.subtotal)}</td></tr>
   ${order.prepaidDiscount ? `<tr><td style="padding:4px 0;color:#2f5d46">Pay-online offer</td><td style="text-align:right;color:#2f5d46">−${money(order.prepaidDiscount)}</td></tr>` : ""}
+  ${order.couponDiscount ? `<tr><td style="padding:4px 0;color:#2f5d46">Coupon ${esc(order.coupon?.code || "")}</td><td style="text-align:right;color:#2f5d46">−${money(order.couponDiscount)}</td></tr>` : ""}
   <tr><td style="padding:4px 0;color:#9a8f80">Delivery</td><td style="text-align:right;color:#9a8f80">${order.deliveryFee ? money(order.deliveryFee) : "Free"}</td></tr>
   ${order.tax ? `<tr><td style="padding:4px 0;color:#9a8f80">Taxes</td><td style="text-align:right;color:#9a8f80">${money(order.tax)}</td></tr>` : ""}
   ${order.pointsRedeemed ? `<tr><td style="padding:4px 0;color:#2f5d46">Loyalty points used</td><td style="text-align:right;color:#2f5d46">−${money(order.pointsRedeemed)}</td></tr>` : ""}

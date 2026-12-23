@@ -97,7 +97,7 @@ const PRICING = {
 
 // One item for ₹1 on bigger orders (services/rupeeDeal.js). Admins choose the items
 // and change `from` on their ₹1 items page; this is the amount before that.
-const RUPEE_DEAL = { price: 1, from: num(process.env.RUPEE_DEAL_FROM, 400), maxItems: 8 };
+const RUPEE_DEAL = { price: 1, from: num(process.env.RUPEE_DEAL_FROM, 400), maxItems: 12 };
 
 // Loyalty points: 1 point = ₹1.
 const LOYALTY = {

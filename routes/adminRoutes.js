@@ -5,6 +5,7 @@ const settings = require("../controllers/settingsController");
 const barcode = require("../controllers/barcodeController");
 const coupons = require("../controllers/couponController");
 const reports = require("../controllers/reportController");
+const menu = require("../controllers/menuController");
 const { protect, admin, team } = require("../middleware/authMiddleware");
 
 router.use(protect);
@@ -18,6 +19,7 @@ router.get("/riders", team, c.getRiders);
 // Admins only from here on.
 router.use(admin);
 router.get("/stats", c.getStats);
+router.get("/menu", menu.getMenuWithCosts);
 router.get("/settings", settings.getSettings);
 router.put("/settings", settings.updateSettings);
 router.get("/users", c.getUsers);
@@ -40,6 +42,7 @@ router.post("/coupons", coupons.create);
 router.put("/coupons/:id", coupons.update);
 router.delete("/coupons/:id", coupons.remove);
 router.get("/reports/sales", reports.sales);
+router.get("/reports/profit", reports.profit);
 router.get("/reports/orders.csv", reports.ordersCsv);
 
 module.exports = router;

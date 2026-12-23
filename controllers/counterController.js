@@ -5,6 +5,7 @@ const { handle, fail, isObjectId } = require("../utils/http");
 const { COUNTER } = require("../config/constants");
 const { quoteItems } = require("../services/orderService");
 const loyalty = require("../services/loyalty");
+const costs = require("../services/costs");
 const Points = require("../models/Points");
 
 // In-store sales. A bill is saved as an order with channel "counter": already
@@ -76,6 +77,7 @@ exports.createBill = handle(async (req, res) => {
     user: customer?._id,
     channel: "counter",
     ...quote,
+    costs: await costs.forLines(quote.items),
     pointsEarned: customer ? pointsToEarn : 0,
     note: String(req.body.note || "").slice(0, 300),
     status: "Delivered",

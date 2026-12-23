@@ -23,6 +23,7 @@ Set `EMAIL_DISABLED=true` in development to log emails instead of sending them; 
 | `POST /api/order/quote` · `POST /api/order` (cash) · `GET /api/order/my` · `GET /api/order/:id/invoice` | orders |
 | `POST /api/payment/create-order` → `POST /api/payment/verify` | Razorpay; the amount is always priced on the server |
 | `/api/admin/stats`, `/orders`, `/orders/:id/status`, `/orders/:id/assign-delivery`, `/users` | admin |
+| `GET /api/admin/reports/profit?by=day\|week\|month` · `GET /api/admin/menu` | sales, cost and profit; every item with its cost (admins only) |
 | `/api/delivery/dashboard`, `/orders`, `/orders/:id/accept`, `reject`, `status` | riders |
 | `GET /api/rewards` | the customer's points balance, next expiry and history |
 | `GET/POST /api/admin/users/:id/points` | admin view / adjust a customer's points |
@@ -39,6 +40,10 @@ Socket.IO connections authenticate with the JWT (`auth: { token }`) and receive 
 - **Cashback**: paying online for items worth ₹800+ gives 5% back as points on delivery, valid 15 days, on top of the points the order earns (`CASHBACK_*`).
 - **₹1 item**: with items worth ₹400+, a customer can add one item from a list for ₹1. The admin picks the list and the amount under Admin → ₹1 items; there is no offer until then (`services/rupeeDeal.js`).
 - **Coupons** replace both: an order with a coupon gets no cashback and no ₹1 item.
+
+## Costs and profit
+
+An admin can enter what each item (or each size) costs. Costs are kept apart, in `Menu.costs` and `Order.costs`, and left out of every query that doesn't ask for them, so customers, staff and riders never receive them; keep it that way (`services/costs.js`). An order saves the costs of its items when it's placed, so a later change doesn't rewrite past profit; items sold before their cost was entered use the one they have now. Profit is the money received minus the cost of the items, for delivered orders and counter sales. What customers pay with points or cashback isn't money received.
 
 ## Notes on existing data
 

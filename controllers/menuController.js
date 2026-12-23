@@ -2,6 +2,7 @@ const Menu = require("../models/Menu");
 const { handle, fail, escapeRegex, isObjectId } = require("../utils/http");
 const { CATEGORIES } = require("../config/constants");
 const barcodes = require("../services/barcode");
+const costs = require("../services/costs");
 
 const SORTS = {
   featured: { isFeatured: -1, createdAt: -1 },
@@ -29,6 +30,11 @@ exports.getMenu = handle(async (req, res) => {
   }
   const items = await Menu.find(filter).sort(SORTS[sort] || SORTS.featured).lean();
   res.json(items);
+});
+
+// GET /api/admin/menu  (admin) - every item, newest first, with what it costs us
+exports.getMenuWithCosts = handle(async (_req, res) => {
+  res.json(await Menu.find().select("+costs").sort(SORTS.newest).lean());
 });
 
 // GET /api/menu/:id  (with up to 4 related items from the same sub-category)
@@ -101,11 +107,13 @@ async function checkBarcodeFree(barcode, id) {
   if (other) fail(409, `That barcode already belongs to "${other.name}"`);
 }
 
-// POST /api/menu  (admin or staff)
+// POST /api/menu  (admin or staff). Only an admin may send costs (see costs.apply).
 exports.addMenuItem = handle(async (req, res) => {
   const fields = pick(req.body);
   await checkBarcodeFree(fields.barcode);
-  const item = await Menu.create(fields);
+  const item = new Menu(fields);
+  costs.apply(item, req.body, req.user);
+  await item.save();
   barcodes.adoptProductPhoto(item);
   res.status(201).json({ success: true, message: "Item added", item });
 });
@@ -113,7 +121,7 @@ exports.addMenuItem = handle(async (req, res) => {
 // PUT /api/menu/:id  (admin or staff) - partial updates are fine, e.g. { isAvailable: false }
 exports.updateMenuItem = handle(async (req, res) => {
   if (!isObjectId(req.params.id)) fail(404, "Item not found");
-  const item = await Menu.findById(req.params.id);
+  const item = await Menu.findById(req.params.id).select(req.user.role === "admin" ? "+costs" : "");
   if (!item) fail(404, "Item not found");
   const fields = pick(req.body);
   await checkBarcodeFree(fields.barcode, item._id);
@@ -123,6 +131,7 @@ exports.updateMenuItem = handle(async (req, res) => {
     item.barcode = undefined;
   }
   Object.assign(item, fields);
+  costs.apply(item, req.body, req.user);
   await item.save();
   barcodes.adoptProductPhoto(item);
   res.json({ success: true, message: "Item updated", item });

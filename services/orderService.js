@@ -7,6 +7,7 @@ const loyalty = require("./loyalty");
 const duesService = require("./dues");
 const coupons = require("./coupons");
 const rupeeDeal = require("./rupeeDeal");
+const costs = require("./costs");
 const { readPicks, lineKey, priceUnit } = require("./itemOptions");
 const { deliveryFor, deliverable } = require("./delivery");
 const { fail, isObjectId } = require("../utils/http");
@@ -200,6 +201,7 @@ async function createOrder({ user, items, addressId, note, paymentMethod, paymen
       _id,
       user: user._id,
       ...quote,
+      costs: await costs.forLines(quote.items),
       coupon: usedCoupon ? { id: usedCoupon.id, code: usedCoupon.code } : undefined,
       pointsEarned: pointsToEarn,
       cashback: cashback.applied ? cashback.amount : 0,

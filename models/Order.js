@@ -50,6 +50,9 @@ const orderSchema = new mongoose.Schema(
       cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     },
     items: [orderItemSchema],
+    // What one unit of each line in `items` cost us when it was sold, in the same order
+    // (null: not entered yet). Admins only: services/costs.js.
+    costs: { type: [Number], default: undefined, select: false },
 
     subtotal: Number,
     deliveryFee: { type: Number, default: 0 },

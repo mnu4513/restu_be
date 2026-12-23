@@ -66,6 +66,8 @@ const menuSchema = new mongoose.Schema(
     options: { type: [groupSchema], default: [] },
     // Star ratings from delivered orders: average = sum / count.
     rating: { sum: { type: Number, default: 0 }, count: { type: Number, default: 0 } },
+    // What it costs us, by size id (or "item" without sizes). Admins only: services/costs.js.
+    costs: { type: Map, of: Number, select: false },
   },
   { timestamps: true }
 );

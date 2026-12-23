@@ -1,4 +1,5 @@
 const Order = require("../models/Order");
+const costs = require("../services/costs");
 const { handle, fail } = require("../utils/http");
 
 // Sales for a range of India-time days. A sale is a delivered online order or a
@@ -166,6 +167,84 @@ exports.sales = handle(async (req, res) => {
     payments: Object.fromEntries(facets.payments.map((p) => [p._id, { orders: p.orders, amount: r2(p.amount) }])),
     items: facets.items.map((i) => ({ name: i.name, category: i.category, quantity: i.quantity, revenue: r2(i.revenue), online: i.online, counter: i.counter })),
     coupons: facets.coupons.map((c) => ({ code: c._id, orders: c.orders, discount: r2(c.discount), revenue: r2(c.revenue) })),
+  });
+});
+
+// How many days, weeks or months the profit report goes back, this one included.
+const PERIODS = { day: 7, week: 8, month: 6 };
+
+// The first day of each period, oldest first, and of the one after the last. Weeks start on Monday.
+function periodStarts(by) {
+  const today = new Date(Date.now() + OFFSET_MS);
+  const [y, m, d] = [today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()];
+  const monday = d - ((today.getUTCDay() + 6) % 7);
+  const start = { day: (i) => Date.UTC(y, m, d + i), week: (i) => Date.UTC(y, m, monday + 7 * i), month: (i) => Date.UTC(y, m + i, 1) }[by];
+  return Array.from({ length: PERIODS[by] + 1 }, (_, i) => start(i + 1 - PERIODS[by]));
+}
+
+// GET /api/admin/reports/profit?by=day|week|month
+// Sales, cost and profit per period and by how customers paid, for the same sales as
+// the sales report. `sales` is the money received: what customers paid with points or
+// cashback isn't in it, though the cost of those items is. Items sold before their
+// cost was entered use the cost they have now; `missing` counts those that have none.
+exports.profit = handle(async (req, res) => {
+  const by = Object.hasOwn(PERIODS, String(req.query.by)) ? req.query.by : "day";
+  const starts = periodStarts(by);
+  const [orders, current] = await Promise.all([
+    Order.find({
+      createdAt: { $gte: new Date(starts[0] - OFFSET_MS) },
+      $or: [{ channel: "counter", status: { $ne: "Cancelled" } }, { channel: { $ne: "counter" }, status: "Delivered" }],
+    })
+      .select("createdAt channel paymentMethod totalPrice pointsRedeemed items.menuItem items.name items.quantity items.size costs")
+      .lean(),
+    costs.byProduct(),
+  ]);
+
+  const blank = () => ({ orders: 0, sales: 0, cost: 0, known: 0, missing: 0 });
+  const periods = starts.slice(0, -1).map((from, i) => ({
+    from,
+    to: starts[i + 1] - DAY_MS,
+    points: 0,
+    withoutCost: new Set(),
+    ways: { prepaid: blank(), cod: blank(), counter: blank() },
+  }));
+  for (const o of orders) {
+    const at = new Date(o.createdAt).getTime() + OFFSET_MS;
+    const period = periods.findLast((p) => p.from <= at);
+    const way = period.ways[o.channel === "counter" ? "counter" : o.paymentMethod === "cod" ? "cod" : "prepaid"];
+    way.orders += 1;
+    way.sales += o.totalPrice || 0;
+    period.points += o.pointsRedeemed || 0;
+    (o.items || []).forEach((line, i) => {
+      const quantity = line.quantity || 1;
+      const cost = o.costs?.[i] ?? costs.unitCost(current.get(String(line.menuItem)), line);
+      if (cost === null) {
+        way.missing += quantity;
+        period.withoutCost.add(line.name || "Item");
+      } else {
+        way.known += quantity;
+        way.cost += cost * quantity;
+      }
+    });
+  }
+
+  const close = (w) => ({ ...w, sales: r2(w.sales), cost: r2(w.cost), profit: r2(w.sales - w.cost) });
+  const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
+  res.json({
+    success: true,
+    by,
+    periods: periods.map(({ from, to, points, withoutCost, ways }) => {
+      const total = blank();
+      for (const w of Object.values(ways)) for (const k of Object.keys(total)) total[k] += w[k];
+      return {
+        from: isoDay(from),
+        to: isoDay(to),
+        total: close(total),
+        ways: Object.fromEntries(Object.entries(ways).map(([k, w]) => [k, close(w)])),
+        points: r2(points),
+        withoutCost: [...withoutCost].slice(0, 20),
+      };
+    }),
   });
 });
 

@@ -12,20 +12,21 @@ const hours = require("../services/hours");
 const { SHARING } = require("../services/riderLocation");
 const { generateInvoiceBuffer } = require("../utils/generateInvoice");
 
-// POST /api/order/quote { items, usePoints, addressId?, paymentMethod?, coupon? } -> server-side prices for the bag.
+// POST /api/order/quote { items, usePoints, addressId?, paymentMethod?, coupon?, dealItem? } -> server-side prices for the bag.
+// `deal` is the ₹1 item offer for this bag, and dealItem the item picked from it.
 // `store` says whether online ordering is open right now.
-// paymentMethod "cod" prices without the pay-online offer (default "online").
+// paymentMethod "cod" prices without cashback (default "online").
 // With a signed-in customer's addressId, delivery is priced by distance; `delivery`
 // says whether that address can be delivered to.
 exports.quote = handle(async (req, res) => {
   const address = req.user && req.body.addressId ? await addressFor(req.user._id, req.body.addressId) : null;
   const paymentMethod = req.body.paymentMethod === "cod" ? "cod" : "online";
-  const { items, ...totals } = await quoteItems(req.body.items, { user: req.user, usePoints: req.body.usePoints, address, paymentMethod, coupon: req.body.coupon });
+  const { items, ...totals } = await quoteItems(req.body.items, { user: req.user, usePoints: req.body.usePoints, address, paymentMethod, coupon: req.body.coupon, dealItem: req.body.dealItem });
   if (totals.coupon) delete totals.coupon.id;
   res.json({ success: true, items, ...totals, store: await hours.status() });
 });
 
-// POST /api/order  { items, addressId, note }  - cash on delivery
+// POST /api/order  { items, addressId, note, usePoints, coupon?, dealItem? }  - cash on delivery
 exports.placeCodOrder = handle(async (req, res) => {
   await hours.assertOpen();
   const order = await createOrder({
@@ -37,6 +38,7 @@ exports.placeCodOrder = handle(async (req, res) => {
     paymentInfo: { status: "Pending" },
     usePoints: req.body.usePoints === true,
     coupon: req.body.coupon || undefined,
+    dealItem: req.body.dealItem || undefined,
   });
   res.status(201).json({ success: true, order });
 });

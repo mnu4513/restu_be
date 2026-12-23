@@ -65,6 +65,7 @@ exports.sales = handle(async (req, res) => {
               deliveryFees: { $sum: "$deliveryFee" },
               couponDiscount: { $sum: "$couponDiscount" },
               prepaidDiscount: { $sum: "$prepaidDiscount" },
+              cashback: { $sum: "$cashback" },
               pointsRedeemed: { $sum: "$pointsRedeemed" },
               duesCollected: { $sum: "$duesCollected" },
               tax: { $sum: "$tax" },
@@ -86,9 +87,17 @@ exports.sales = handle(async (req, res) => {
         ],
         hourly: [{ $match: { counted: true } }, { $group: { _id: "$hour", orders: { $sum: 1 }, revenue: { $sum: "$totalPrice" } } }],
         payments: [{ $match: { counted: true } }, { $group: { _id: "$payKey", orders: { $sum: 1 }, amount: { $sum: "$totalPrice" } } }],
+        rupeeItems: [
+          { $match: { counted: true, "items.deal": true } },
+          { $unwind: "$items" },
+          { $match: { "items.deal": true } },
+          { $group: { _id: null, given: { $sum: "$items.quantity" }, saved: { $sum: { $subtract: ["$items.worth", "$items.unitPrice"] } } } },
+        ],
+        // Best sellers, without the ₹1 items (counted above).
         items: [
           { $match: { counted: true } },
           { $unwind: "$items" },
+          { $match: { "items.deal": { $ne: true } } },
           {
             $group: {
               _id: { $ifNull: ["$items.menuItem", "$items.name"] },
@@ -140,6 +149,10 @@ exports.sales = handle(async (req, res) => {
       itemsTotal: r2(t.itemsTotal),
       deliveryFees: r2(t.deliveryFees),
       discounts: { coupon: r2(t.couponDiscount), payOnline: r2(t.prepaidDiscount), points: r2(t.pointsRedeemed) },
+      // Given for ₹1 instead of the usual price. Already in itemsTotal at ₹1, so not a discount off it.
+      rupeeItems: { given: facets.rupeeItems[0]?.given || 0, saved: r2(facets.rupeeItems[0]?.saved) },
+      // Given as points on these orders; it shows as a discount when it's spent.
+      cashback: r2(t.cashback),
       duesCollected: r2(t.duesCollected),
       tax: r2(t.tax),
     },

@@ -5,7 +5,8 @@ const cors = require("cors");
 const morgan = require("morgan");
 const connectDB = require("./config/db");
 const { initSocket } = require("./socket");
-const { errorHandler } = require("./utils/http");
+const { errorHandler, handle } = require("./utils/http");
+const rupeeDeal = require("./services/rupeeDeal");
 const { APP_NAME, CATEGORIES, PRICING, LOYALTY, CANCEL_WINDOW_MINUTES, COUNTER, RATINGS, ITEM_OPTIONS } = require("./config/constants");
 
 for (const key of ["MONGO_URI", "JWT_SECRET"]) {
@@ -38,9 +39,11 @@ app.use(morgan(process.env.NODE_ENV === "production" ? "tiny" : "dev"));
 
 app.get("/", (_req, res) => res.send(`${APP_NAME} API is running`));
 app.get("/api/health", (_req, res) => res.json({ ok: true }));
-app.get("/api/meta", (_req, res) =>
-  res.json({ appName: APP_NAME, categories: CATEGORIES, pricing: PRICING, loyalty: LOYALTY, cancelWindowMinutes: CANCEL_WINDOW_MINUTES, counter: COUNTER, ratings: RATINGS, itemOptions: ITEM_OPTIONS })
-);
+app.get("/api/meta", handle(async (_req, res) => {
+  // The storefront can do without the ₹1 item, but not without the rest.
+  const deal = await rupeeDeal.offer().catch(() => null);
+  res.json({ appName: APP_NAME, categories: CATEGORIES, pricing: PRICING, loyalty: LOYALTY, cancelWindowMinutes: CANCEL_WINDOW_MINUTES, counter: COUNTER, ratings: RATINGS, itemOptions: ITEM_OPTIONS, deal });
+}));
 
 app.use("/api/auth", require("./routes/authRoutes"));
 app.use("/api/menu", require("./routes/menuRoutes"));

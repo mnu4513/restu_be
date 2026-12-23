@@ -51,6 +51,7 @@ exports.getStats = handle(async (_req, res) => {
     Order.aggregate([
       { $match: { ...live, createdAt: { $gte: monthAgo } } },
       { $unwind: "$items" },
+      { $match: { "items.deal": { $ne: true } } }, // ₹1 items aren't popular on their own
       { $group: { _id: "$items.menuItem", name: { $first: "$items.name" }, quantity: { $sum: "$items.quantity" } } },
       { $sort: { quantity: -1 } },
       { $limit: 5 },

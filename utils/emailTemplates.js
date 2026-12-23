@@ -71,6 +71,7 @@ exports.customerOrderPlaced = (order) =>
     `<p>We've received order <b>#${shortId(order)}</b> and the kitchen will confirm it shortly.
      Payment: <b>${order.paymentMethod === "cod" ? "Cash on delivery" : "Paid online"}</b>. Your invoice is attached.</p>
      ${order.pointsEarned ? `<p style="background:#eef4ef;color:#2f5d46;padding:10px 12px">You'll earn <b>${order.pointsEarned} loyalty points</b> (worth ${money(order.pointsEarned)}) when this order is delivered.</p>` : ""}
+     ${order.cashback ? `<p style="background:#eef4ef;color:#2f5d46;padding:10px 12px">You'll also get <b>${money(order.cashback)} cashback</b> for paying online, added as points when this order is delivered.</p>` : ""}
      ${itemsTable(order)}
      <p style="margin:0 0 4px;font-weight:bold;color:#1f1b16">Delivering to</p>${addressBlock(order.deliveryAddress)}
      ${button(orderLink(order), "TRACK YOUR ORDER")}`
@@ -112,6 +113,7 @@ exports.customerStatusChanged = (order) => {
        ${order.paymentMethod === "cod" ? "Thank you for paying on delivery." : ""} Your final invoice is attached.</p>
        ${itemsTable(order)}
        ${order.pointsEarned ? `<p style="background:#eef4ef;color:#2f5d46;padding:10px 12px"><b>${order.pointsEarned} loyalty points</b> (worth ${money(order.pointsEarned)}) have been added to your account. Use them on your next order within ${LOYALTY.earnValidDays} days.</p>` : ""}
+       ${order.cashback ? `<p style="background:#eef4ef;color:#2f5d46;padding:10px 12px"><b>${money(order.cashback)} cashback</b> for paying online is in your account too. Use it on your next order within ${LOYALTY.cashback.validDays} days.</p>` : ""}
        <p>We'd love to cook for you again.</p>
        ${button(`${SITE}/food`, "ORDER AGAIN")}`
     );

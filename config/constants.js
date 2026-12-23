@@ -91,11 +91,13 @@ const PRICING = {
     bigOrderFarFee: num(process.env.BIG_ORDER_FAR_FEE, 15),
   },
   minOrder: num(process.env.MIN_ORDER, 99),
-  // Paying online takes `percent` off the items total from `from` upwards.
-  prepaidOffer: { percent: num(process.env.PREPAID_OFF_PERCENT, 5), from: num(process.env.PREPAID_OFF_FROM, 600) },
   // Packaging/handling, as a percentage of the item subtotal. 0 = no tax line.
   taxPercent: num(process.env.TAX_PERCENT, 0),
 };
+
+// One item for ₹1 on bigger orders (services/rupeeDeal.js). Admins choose the items
+// and change `from` on their ₹1 items page; this is the amount before that.
+const RUPEE_DEAL = { price: 1, from: num(process.env.RUPEE_DEAL_FROM, 400), maxItems: 8 };
 
 // Loyalty points: 1 point = ₹1.
 const LOYALTY = {
@@ -114,6 +116,13 @@ const LOYALTY = {
   milestoneEvery: num(process.env.MILESTONE_EVERY, 10),
   milestonePoints: num(process.env.MILESTONE_POINTS, 100),
   milestoneValidDays: num(process.env.MILESTONE_VALID_DAYS, 30),
+  // Paying online for items worth `from` or more gives `percent` of them back as
+  // points on delivery, on top of what the order earns.
+  cashback: {
+    percent: num(process.env.CASHBACK_PERCENT, 5),
+    from: num(process.env.CASHBACK_FROM, 800),
+    validDays: num(process.env.CASHBACK_VALID_DAYS, 15),
+  },
 };
 
 // Why the rider couldn't hand an order over.
@@ -169,6 +178,7 @@ module.exports = {
   PAYMENT_METHODS,
   COLLECTED_VIA,
   PRICING,
+  RUPEE_DEAL,
   LOYALTY,
   CANCEL_WINDOW_MINUTES,
   ROLES,

@@ -16,6 +16,9 @@ const orderItemSchema = new mongoose.Schema(
     size: { id: mongoose.Schema.Types.ObjectId, name: String },
     choices: [{ _id: false, id: mongoose.Schema.Types.ObjectId, group: String, name: String, price: Number }],
     variant: String,
+    // The ₹1 item (services/rupeeDeal.js); `worth` is its usual price.
+    deal: Boolean,
+    worth: Number,
   },
   { _id: false }
 );
@@ -57,9 +60,12 @@ const orderSchema = new mongoose.Schema(
     pointsRedeemed: { type: Number, default: 0 },
     // Points this order earns; credited when it is delivered.
     pointsEarned: { type: Number, default: 0 },
-    // Taken off for paying online (PRICING.prepaidOffer), already off totalPrice.
+    // Cashback for paying online (LOYALTY.cashback), in points; credited when it is delivered.
+    cashback: { type: Number, default: 0 },
+    // Taken off for paying online, already off totalPrice. Only on older orders:
+    // the offer is cashback now.
     prepaidDiscount: { type: Number, default: 0 },
-    // A coupon's saving, already off totalPrice. Never together with prepaidDiscount.
+    // A coupon's saving, already off totalPrice. Never together with cashback or a ₹1 item.
     couponDiscount: { type: Number, default: 0 },
     coupon: { id: { type: mongoose.Schema.Types.ObjectId, ref: "Coupon" }, code: String },
     // Unpaid charges from earlier wasted orders, added to totalPrice (see models/Due).

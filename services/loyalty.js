@@ -26,6 +26,14 @@ function pointsToEarn(items, subtotal, pointsRedeemed = 0) {
   return Math.floor(raw * paidShare + 1e-9);
 }
 
+// Cashback for paying online, in points: a share of what was paid for the items
+// (points spent don't earn cashback). 0 below its threshold.
+function cashbackFor(subtotal, pointsRedeemed = 0) {
+  const { percent, from } = LOYALTY.cashback;
+  if (percent <= 0 || subtotal < from) return 0;
+  return Math.floor(((subtotal - pointsRedeemed) * percent) / 100 + 1e-9);
+}
+
 const maxRedeemable = (subtotal, available) =>
   Math.max(0, Math.min(Math.floor(available), Math.floor((subtotal * LOYALTY.maxRedeemPercent) / 100)));
 
@@ -138,9 +146,29 @@ async function creditMilestone(order) {
   }
 }
 
-// Credits the points an order earned, and any milestone bonus. Safe to call more than once.
+async function creditCashback(order) {
+  if (!order.cashback) return null;
+  try {
+    return await Points.create({
+      user: order.user?._id || order.user,
+      kind: "cashback",
+      points: order.cashback,
+      remaining: order.cashback,
+      expiresAt: addDays(new Date(), LOYALTY.cashback.validDays),
+      order: order._id,
+      note: "Cashback for paying online",
+    });
+  } catch (err) {
+    if (err.code === 11000) return null;
+    throw err;
+  }
+}
+
+// Credits the points and cashback an order earned, and any milestone bonus. Safe to
+// call more than once.
 async function creditForOrder(order) {
   if (order.status !== "Delivered") return null;
+  await creditCashback(order).catch((err) => console.error("Cashback failed:", err.message));
   await creditMilestone(order).catch((err) => console.error("Milestone bonus failed:", err.message));
   if (!order.pointsEarned) return null;
   try {
@@ -224,6 +252,7 @@ const LABELS = {
   restore: "Returned from cancelled order",
   adjust: "Adjusted by the restaurant",
   milestone: "Order milestone bonus",
+  cashback: "Cashback on order",
 };
 
 async function summary(userId) {
@@ -271,6 +300,7 @@ module.exports = {
   balance,
   balances,
   pointsToEarn,
+  cashbackFor,
   maxRedeemable,
   redeem,
   restoreForOrder,

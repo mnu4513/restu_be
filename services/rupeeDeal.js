@@ -1,5 +1,5 @@
 const Setting = require("../models/Setting");
-const Menu = require("../models/Menu");
+const menuCache = require("./menuCache");
 const { PRICING, RUPEE_DEAL } = require("../config/constants");
 const { priceUnit } = require("./itemOptions");
 const { fail, isObjectId } = require("../utils/http");
@@ -30,7 +30,7 @@ async function load() {
 // The listed items as they are on the menu now, in the admin's order.
 async function menuItems(ids) {
   if (!ids.length) return [];
-  const found = new Map((await Menu.find({ _id: { $in: ids } }).lean()).map((m) => [String(m._id), m]));
+  const found = new Map((await menuCache.all()).map((m) => [String(m._id), m]));
   return ids.map((id) => found.get(id)).filter(Boolean);
 }
 

@@ -1,6 +1,6 @@
-const Menu = require("../models/Menu");
 const Order = require("../models/Order");
 const rupeeDeal = require("./rupeeDeal");
+const menuCache = require("./menuCache");
 const { isObjectId } = require("../utils/http");
 
 // Items to offer next to a bag. In this order:
@@ -15,7 +15,9 @@ const COVER_RANGE = 150; // a covering item costs at most this much more than th
 const OWN_FIRST = 5; // then others get a turn before the rest of the customer's own
 const OWN_ORDERS = 30;
 const RECENT = { orders: 500, days: 60, ttl: 10 * 60 * 1000 };
-const FIELDS = "name thumbnail price discount finalPrice category unit isVeg isFeatured";
+const shown = ({ _id, name, thumbnail, price, discount, finalPrice, category, unit, isVeg, isFeatured }) => ({ _id, name, thumbnail, price, discount, finalPrice, category, unit, isVeg, isFeatured });
+// Added in one tap, so nothing with sizes or options.
+const simple = (m) => m.isAvailable && !m.sizes?.length && !m.options?.length;
 let cached; // { baskets, sold, at }
 
 // The different items of an order (the ₹1 item was given, not chosen for itself).
@@ -40,16 +42,14 @@ async function recent() {
 async function forBag({ bag = [], gap = 0, user } = {}) {
   const ids = [...new Set(bag)].filter(isObjectId).slice(0, 50);
   const inBag = new Set(ids);
-  const [everyone, own, bagItems, deal] = await Promise.all([
+  const [everyone, own, menu, deal] = await Promise.all([
     recent(),
     user?.role === "user" ? baskets({ user: user._id }, OWN_ORDERS).then(tally) : new Map(),
-    Menu.find({ _id: { $in: ids } }).select("category").lean(),
+    menuCache.all(),
     rupeeDeal.offer(),
   ]);
-  const skip = [...ids, ...(deal?.items || []).map((i) => i._id)];
-  // Added in one tap, so nothing with sizes or options.
-  const simple = { isAvailable: true, "sizes.0": { $exists: false }, "options.0": { $exists: false } };
-  const find = (filter) => Menu.find({ ...simple, ...filter }).select(FIELDS);
+  const skip = new Set([...ids, ...(deal?.items || []).map((i) => i._id)]);
+  const choices = menu.filter((m) => simple(m) && !skip.has(String(m._id)));
 
   const alongside = everyone.baskets.filter((b) => b.some((id) => inBag.has(id)));
   const together = tally(alongside);
@@ -58,16 +58,13 @@ async function forBag({ bag = [], gap = 0, user } = {}) {
   const others = (id) => (together.get(id) >= 2 ? (2 * together.get(id)) / alongside.length : 0) + (everyone.sold.get(id) || 0) / most;
   const score = (id) => 3 * (own.get(id) || 0) + others(id);
 
-  const ranked = [...new Set([...own.keys(), ...everyone.sold.keys()])].filter((id) => !skip.includes(id)).sort((a, b) => score(b) - score(a)).slice(0, 60);
-  const [known, near] = await Promise.all([
-    find({ _id: { $in: ranked } }).lean(),
-    gap > 0 ? find({ _id: { $nin: skip }, finalPrice: { $gte: gap, $lte: gap + COVER_RANGE } }).lean() : [],
-  ]);
+  const known = choices.filter((m) => own.has(String(m._id)) || everyone.sold.has(String(m._id)));
+  const near = gap > 0 ? choices.filter((m) => m.finalPrice >= gap && m.finalPrice <= gap + COVER_RANGE) : [];
 
-  const shopping = new Set(bagItems.map((m) => m.category));
+  const shopping = new Set(menu.filter((m) => inBag.has(String(m._id))).map((m) => m.category));
   const picked = new Map();
   const take = (list, reaches = false) => {
-    for (const m of list) if (picked.size < COUNT && !picked.has(String(m._id))) picked.set(String(m._id), { ...m, reaches, again: own.has(String(m._id)) });
+    for (const m of list) if (picked.size < COUNT && !picked.has(String(m._id))) picked.set(String(m._id), { ...shown(m), reaches, again: own.has(String(m._id)) });
   };
   const byRank = (a, b) =>
     score(String(b._id)) - score(String(a._id)) || shopping.has(b.category) - shopping.has(a.category) || Boolean(b.isFeatured) - Boolean(a.isFeatured) || a.finalPrice - b.finalPrice;
@@ -78,9 +75,8 @@ async function forBag({ bag = [], gap = 0, user } = {}) {
   take(known.filter((m) => !own.has(String(m._id))));
   take(mine);
   if (picked.size < COUNT) {
-    const more = { _id: { $nin: [...skip, ...picked.keys()] } };
-    if (shopping.size) more.category = { $in: [...shopping] };
-    take(await find(more).sort({ isFeatured: -1, finalPrice: 1 }).limit(COUNT).lean());
+    const more = choices.filter((m) => !shopping.size || shopping.has(m.category));
+    take(more.sort((a, b) => Boolean(b.isFeatured) - Boolean(a.isFeatured) || a.finalPrice - b.finalPrice));
   }
   return [...picked.values()];
 }

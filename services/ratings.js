@@ -1,5 +1,6 @@
 const Rating = require("../models/Rating");
 const Menu = require("../models/Menu");
+const menuCache = require("./menuCache");
 const { RATINGS } = require("../config/constants");
 const { fail, isObjectId } = require("../utils/http");
 
@@ -39,6 +40,7 @@ async function rate(order, user, list) {
     const diff = before ? stars - before.stars : stars;
     if (diff || !before) await Menu.updateOne({ _id: id }, { $inc: { "rating.sum": diff, "rating.count": before ? 0 : 1 } });
   }
+  menuCache.clear();
   return forOrder(order._id);
 }
 

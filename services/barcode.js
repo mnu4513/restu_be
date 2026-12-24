@@ -2,6 +2,7 @@
 // loose goods, and looking up packaged products in the Open Food Facts databases.
 const Setting = require("../models/Setting");
 const Menu = require("../models/Menu");
+const menuCache = require("./menuCache");
 
 const CODE_RX = /^[0-9A-Za-z.\-/]{4,32}$/;
 const LOOKUP_TIMEOUT_MS = 4000;
@@ -95,6 +96,7 @@ function adoptProductPhoto(item) {
   const { copyRemote } = require("./cloudinary");
   copyRemote(url, 90000)
     .then((copy) => Menu.updateOne({ _id: item._id, thumbnail: url }, { $set: { thumbnail: copy } }))
+    .then(() => menuCache.clear())
     .catch((err) => console.warn(`[barcode] kept the product photo link for ${item._id}: ${err.message}`));
 }
 

@@ -7,6 +7,7 @@ const connectDB = require("./config/db");
 const { initSocket } = require("./socket");
 const { errorHandler, handle } = require("./utils/http");
 const rupeeDeal = require("./services/rupeeDeal");
+const menuCache = require("./services/menuCache");
 const { APP_NAME, CATEGORIES, PRICING, LOYALTY, CANCEL_WINDOW_MINUTES, COUNTER, RATINGS, ITEM_OPTIONS } = require("./config/constants");
 
 for (const key of ["MONGO_URI", "JWT_SECRET"]) {
@@ -23,7 +24,8 @@ const corsOrigin = origins.length ? origins : "*";
 const app = express();
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
-app.use(cors({ origin: corsOrigin }));
+// maxAge: browsers ask once, not before every signed-in request.
+app.use(cors({ origin: corsOrigin, maxAge: 7200 }));
 // The API only returns JSON and PDFs; nothing of it should be sniffed or framed.
 app.use((_req, res, next) => {
   res.set({
@@ -65,5 +67,6 @@ initSocket(server, corsOrigin);
 
 const PORT = Number(process.env.PORT) || 5000;
 connectDB().then(() => {
+  menuCache.all().catch(() => {}); // ready before the first visitor
   server.listen(PORT, () => console.log(`🚀 ${APP_NAME} API on port ${PORT}`));
 });

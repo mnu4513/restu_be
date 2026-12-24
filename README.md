@@ -19,6 +19,7 @@ Set `EMAIL_DISABLED=true` in development to log emails instead of sending them; 
 |---|---|
 | `GET /api/meta` | categories, delivery fee, free-delivery threshold, tax, cancel window |
 | `GET /api/menu?category=&q=&featured=1` · `GET /api/menu/:id` | public catalogue |
+| `GET /api/menu?…&limit=24&skip=0` | one page of it: `{ items, total }` |
 | `GET /api/menu/suggestions?bag=&gap=` | up to 10 items to add to a bag |
 | `POST /api/auth/send-otp` → `verify-otp` → `register` · `login` · `forgot-password` · `reset-password` | accounts |
 | `POST /api/order/quote` · `POST /api/order` (cash) · `GET /api/order/my` · `GET /api/order/:id/invoice` | orders |

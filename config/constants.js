@@ -91,6 +91,13 @@ const PRICING = {
     bigOrderFarFee: num(process.env.BIG_ORDER_FAR_FEE, 15),
   },
   minOrder: num(process.env.MIN_ORDER, 99),
+  // Paying online for items worth `from` or more takes `percent` off them, at most ₹`max`.
+  // No code needed.
+  prepaidOffer: {
+    percent: num(process.env.ONLINE_OFFER_PERCENT, 5),
+    from: num(process.env.ONLINE_OFFER_FROM, 800),
+    max: num(process.env.ONLINE_OFFER_MAX, 100),
+  },
   // Packaging/handling, as a percentage of the item subtotal. 0 = no tax line.
   taxPercent: num(process.env.TAX_PERCENT, 0),
 };
@@ -116,13 +123,9 @@ const LOYALTY = {
   milestoneEvery: num(process.env.MILESTONE_EVERY, 10),
   milestonePoints: num(process.env.MILESTONE_POINTS, 100),
   milestoneValidDays: num(process.env.MILESTONE_VALID_DAYS, 30),
-  // Paying online for items worth `from` or more gives `percent` of them back as
-  // points on delivery, on top of what the order earns.
-  cashback: {
-    percent: num(process.env.CASHBACK_PERCENT, 5),
-    from: num(process.env.CASHBACK_FROM, 800),
-    validDays: num(process.env.CASHBACK_VALID_DAYS, 15),
-  },
+  // Cashback isn't offered any more (PRICING.prepaidOffer replaced it), but orders
+  // placed while it was still get theirs on delivery.
+  cashback: { validDays: num(process.env.CASHBACK_VALID_DAYS, 15) },
 };
 
 // Why the rider couldn't hand an order over.

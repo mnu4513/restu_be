@@ -53,9 +53,10 @@ function emitRiderLocation(order, location) {
   io.to(["team", `user:${idOf(order.user)}`]).emit("riderLocation", { order: idOf(order), ...location });
 }
 
-// Online ordering opened or closed (by the hours or by hand): everyone signed in.
-function emitStoreStatus(status) {
-  if (io) io.emit("storeStatus", status);
+// Online ordering opened or closed (by the hours or by hand). Goes to everyone signed
+// in, so who changed it is left out.
+function emitStoreStatus({ open, message, opensAt, closesAt, hours }) {
+  if (io) io.emit("storeStatus", { open, message, opensAt, closesAt, hours });
 }
 
 // Drops a user's live connections, e.g. after their account is disabled or their

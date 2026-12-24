@@ -63,12 +63,12 @@ const orderSchema = new mongoose.Schema(
     pointsRedeemed: { type: Number, default: 0 },
     // Points this order earns; credited when it is delivered.
     pointsEarned: { type: Number, default: 0 },
-    // Cashback for paying online (LOYALTY.cashback), in points; credited when it is delivered.
+    // Cashback for paying online, in points; credited when it is delivered. Only on
+    // orders placed while that was offered.
     cashback: { type: Number, default: 0 },
-    // Taken off for paying online, already off totalPrice. Only on older orders:
-    // the offer is cashback now.
+    // Taken off for paying online (PRICING.prepaidOffer), already off totalPrice.
     prepaidDiscount: { type: Number, default: 0 },
-    // A coupon's saving, already off totalPrice. Never together with cashback or a ₹1 item.
+    // A coupon's saving, already off totalPrice. Never together with prepaidDiscount or a ₹1 item.
     couponDiscount: { type: Number, default: 0 },
     coupon: { id: { type: mongoose.Schema.Types.ObjectId, ref: "Coupon" }, code: String },
     // Unpaid charges from earlier wasted orders, added to totalPrice (see models/Due).

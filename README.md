@@ -37,9 +37,9 @@ Socket.IO connections authenticate with the JWT (`auth: { token }`) and receive 
 
 ## Offers
 
-- **Cashback**: paying online for items worth ₹800+ gives 5% back as points on delivery, valid 15 days, on top of the points the order earns (`CASHBACK_*`).
+- **Pay-online offer**: paying online for items worth ₹800+ takes 5% off them, at most ₹100, with no code (`ONLINE_OFFER_*`). It replaced a cashback offer; orders placed while that ran still get theirs on delivery.
 - **₹1 item**: with items worth ₹400+, a customer can add one item from a list for ₹1. The admin picks the list and the amount under Admin → ₹1 items; there is no offer until then (`services/rupeeDeal.js`).
-- **Coupons** replace both: an order with a coupon gets no cashback and no ₹1 item.
+- **Coupons** don't stack: an order gets its coupon or the pay-online offer, whichever saves more, and an order that uses a coupon gets no ₹1 item.
 
 ## Costs and profit
 

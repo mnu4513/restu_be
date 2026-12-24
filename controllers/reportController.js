@@ -152,7 +152,7 @@ exports.sales = handle(async (req, res) => {
       discounts: { coupon: r2(t.couponDiscount), payOnline: r2(t.prepaidDiscount), points: r2(t.pointsRedeemed) },
       // Given for ₹1 instead of the usual price. Already in itemsTotal at ₹1, so not a discount off it.
       rupeeItems: { given: facets.rupeeItems[0]?.given || 0, saved: r2(facets.rupeeItems[0]?.saved) },
-      // Given as points on these orders; it shows as a discount when it's spent.
+      // Given as points on orders from when cashback was offered; it shows as a discount when it's spent.
       cashback: r2(t.cashback),
       duesCollected: r2(t.duesCollected),
       tax: r2(t.tax),

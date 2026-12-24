@@ -2,7 +2,7 @@ const Menu = require("../models/Menu");
 const Order = require("../models/Order");
 const Address = require("../models/Address");
 const mongoose = require("mongoose");
-const { PRICING, LOYALTY } = require("../config/constants");
+const { PRICING } = require("../config/constants");
 const loyalty = require("./loyalty");
 const duesService = require("./dues");
 const coupons = require("./coupons");
@@ -18,17 +18,24 @@ const { generateInvoiceBuffer } = require("../utils/generateInvoice");
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
-const priceBreakdown = (subtotal, pointsRedeemed = 0, deliveryFee = 0, { couponDiscount = 0, dues = 0 } = {}) => {
-  const tax = round2(((subtotal - couponDiscount) * PRICING.taxPercent) / 100);
+const priceBreakdown = (subtotal, pointsRedeemed = 0, deliveryFee = 0, { prepaidDiscount = 0, couponDiscount = 0, dues = 0 } = {}) => {
+  const tax = round2(((subtotal - prepaidDiscount - couponDiscount) * PRICING.taxPercent) / 100);
   return {
     subtotal: round2(subtotal),
+    prepaidDiscount,
     couponDiscount,
     deliveryFee,
     tax,
     pointsRedeemed,
     duesCollected: dues,
-    totalPrice: round2(subtotal - couponDiscount + deliveryFee + tax - pointsRedeemed + dues),
+    totalPrice: round2(subtotal - prepaidDiscount - couponDiscount + deliveryFee + tax - pointsRedeemed + dues),
   };
+};
+
+// The pay-online offer on an items total (0 below its threshold).
+const prepaidDiscountOn = (subtotal) => {
+  const { percent, from, max } = PRICING.prepaidOffer;
+  return percent > 0 && subtotal >= from ? Math.min(round2((subtotal * percent) / 100), max) : 0;
 };
 
 // Checks the cart against the live menu and prices it on the server.
@@ -43,9 +50,10 @@ const priceBreakdown = (subtotal, pointsRedeemed = 0, deliveryFee = 0, { couponD
 // items marked sold out online can still be sold (the customer has one in hand).
 // A customer's unpaid dues are added (`dues` overrides the amount, once
 // createOrder has claimed them).
-// `coupon` is a code. An unusable one is reported in `coupon.error`, or fails with
-// `strict`. A coupon replaces the other offers: no cashback and no ₹1 item.
-// `paymentMethod` "online" earns cashback on bigger orders.
+// `paymentMethod` "online" gets the pay-online offer on bigger orders.
+// `coupon` is a code: it applies only if it saves more than the pay-online offer
+// (they never stack), and then there's no ₹1 item either. An unusable code is
+// reported in `coupon.error`, or fails with `strict`.
 // `dealItem` is the menu id of the item picked for ₹1 (see rupeeDeal.forBag). It
 // joins the bill, but delivery, points and the minimum go by the rest of the bag.
 async function quoteItems(rawItems, { user, usePoints, address, strict = false, counter = false, paymentMethod = "online", dues, coupon: couponCode, dealItem } = {}) {
@@ -87,19 +95,29 @@ async function quoteItems(rawItems, { user, usePoints, address, strict = false, 
   if (subtotal < PRICING.minOrder) fail(400, `The minimum order is ₹${PRICING.minOrder}`);
 
   const customer = user && user.role === "user";
+  const offAmount = prepaidDiscountOn(subtotal);
+  let prepaidDiscount = paymentMethod === "cod" ? 0 : offAmount;
+
+  // A coupon or the pay-online offer, whichever saves more (the offer on a tie,
+  // so the coupon isn't used up for nothing).
   let couponDiscount = 0;
   let coupon = null;
   if (couponCode) {
     try {
       const found = await coupons.evaluate(couponCode, { user, subtotal, paymentMethod });
-      couponDiscount = found.discount;
+      const applied = found.discount > prepaidDiscount;
       coupon = {
         id: found.coupon._id,
         code: found.coupon.code,
         description: found.coupon.description,
         discount: found.discount,
-        applied: true,
+        applied,
+        message: applied ? null : `The ${PRICING.prepaidOffer.percent}% pay-online offer saves you more, so it's used instead and your code is kept for later`,
       };
+      if (applied) {
+        couponDiscount = found.discount;
+        prepaidDiscount = 0;
+      }
     } catch (err) {
       if (strict) throw err;
       coupon = { code: coupons.normalize(couponCode), applied: false, error: err.message };
@@ -115,7 +133,7 @@ async function quoteItems(rawItems, { user, usePoints, address, strict = false, 
 
   const available = customer ? await loyalty.balance(user._id) : 0;
   // Points can't pay for more than their share of what's left after discounts.
-  const maxRedeemable = loyalty.maxRedeemable(subtotal - couponDiscount, available);
+  const maxRedeemable = loyalty.maxRedeemable(subtotal - prepaidDiscount - couponDiscount, available);
   let pointsRedeemed = 0;
   if (customer && usePoints === true) pointsRedeemed = maxRedeemable;
   else if (customer && Number(usePoints) > 0) {
@@ -123,25 +141,23 @@ async function quoteItems(rawItems, { user, usePoints, address, strict = false, 
     if (pointsRedeemed > maxRedeemable) fail(409, "Your points balance changed. Please review your order and try again");
   }
 
-  // What paying online gives back, so a cash-on-delivery quote can say it too.
-  const cashback = coupon?.applied ? 0 : loyalty.cashbackFor(subtotal, pointsRedeemed);
-
   const delivery = await deliveryFor(subtotal, address);
   if (strict && !address) fail(400, "Please choose a delivery address");
   if (strict && !deliverable(delivery)) fail(400, delivery.message);
 
   const owed = customer ? (dues !== undefined ? { amount: dues, dues: [] } : await duesService.openFor(user._id)) : { amount: 0, dues: [] };
 
-  const totals = priceBreakdown(subtotal + (dealLine?.unitPrice || 0), pointsRedeemed, delivery.fee, { couponDiscount, dues: owed.amount });
+  const totals = priceBreakdown(subtotal + (dealLine?.unitPrice || 0), pointsRedeemed, delivery.fee, { prepaidDiscount, couponDiscount, dues: owed.amount });
   return {
     items: dealLine ? [...items, dealLine] : items,
     ...totals,
     delivery,
     deal,
-    cashback: { ...LOYALTY.cashback, amount: cashback, applied: paymentMethod !== "cod" && cashback > 0 },
+    // The pay-online offer, so a cash-on-delivery quote can say what paying online saves.
+    offer: { ...PRICING.prepaidOffer, saves: offAmount, applied: prepaidDiscount > 0 },
     coupon,
     // Discounts don't earn points, so they come off what earns.
-    pointsToEarn: loyalty.pointsToEarn(items, subtotal, pointsRedeemed + couponDiscount),
+    pointsToEarn: loyalty.pointsToEarn(items, subtotal, pointsRedeemed + prepaidDiscount + couponDiscount),
     points: customer ? { balance: available, maxRedeemable } : null,
     dues: customer ? owed : null,
     cod: customer ? { allowed: !user.cod?.blocked, reason: user.cod?.blocked ? user.cod.reason || "Cash on delivery is turned off for your account" : null } : null,
@@ -181,7 +197,7 @@ async function createOrder({ user, items, addressId, note, paymentMethod, paymen
     throw err;
   }
   // Only the order's own fields are saved.
-  const { points: _points, pointsToEarn, delivery, deal: _deal, dues: _dues, cod: _cod, coupon, cashback, ...quote } = priced;
+  const { points: _points, pointsToEarn, delivery, deal: _deal, offer: _offer, dues: _dues, cod: _cod, coupon, ...quote } = priced;
   const usedCoupon = coupon?.applied ? coupon : null;
 
   // Take the coupon use and spend the points first so neither can be used twice,
@@ -204,7 +220,6 @@ async function createOrder({ user, items, addressId, note, paymentMethod, paymen
       costs: await costs.forLines(quote.items),
       coupon: usedCoupon ? { id: usedCoupon.id, code: usedCoupon.code } : undefined,
       pointsEarned: pointsToEarn,
-      cashback: cashback.applied ? cashback.amount : 0,
       deliveryDistance: delivery.km != null ? { km: delivery.km, source: delivery.source } : undefined,
       note: (note || "").toString().slice(0, 300),
       paymentMethod,

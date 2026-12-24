@@ -15,6 +15,6 @@ exports.setOverride = handle(async (req, res) => {
   const { state, minutes, untilNext, reason } = req.body || {};
   await hours.setOverride({ state, minutes, untilNext: untilNext === true, reason }, req.user);
   const status = await hours.status();
-  emitStoreStatus({ open: status.open, message: status.message, opensAt: status.opensAt, closesAt: status.closesAt, hours: status.hours });
+  emitStoreStatus(status);
   res.json({ success: true, ...status });
 });

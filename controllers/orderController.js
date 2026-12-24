@@ -15,7 +15,8 @@ const { generateInvoiceBuffer } = require("../utils/generateInvoice");
 // POST /api/order/quote { items, usePoints, addressId?, paymentMethod?, coupon?, dealItem? } -> server-side prices for the bag.
 // `deal` is the ₹1 item offer for this bag, and dealItem the item picked from it.
 // `store` says whether online ordering is open right now.
-// paymentMethod "cod" prices without cashback (default "online").
+// paymentMethod "cod" prices without the pay-online offer (default "online"); `offer`
+// says what paying online saves.
 // With a signed-in customer's addressId, delivery is priced by distance; `delivery`
 // says whether that address can be delivered to.
 exports.quote = handle(async (req, res) => {

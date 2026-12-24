@@ -1,7 +1,7 @@
 const mongoose = require("mongoose");
 
 // A code customers type at checkout. Admin-managed. One coupon per order, and never
-// together with cashback or the ₹1 item (services/rupeeDeal.js).
+// together with the pay-online offer or the ₹1 item (services/rupeeDeal.js).
 const couponSchema = new mongoose.Schema(
   {
     code: { type: String, required: true, unique: true, uppercase: true, trim: true, match: [/^[A-Z0-9]{3,20}$/, "A code is 3 to 20 letters or digits"] },

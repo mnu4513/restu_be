@@ -22,6 +22,7 @@ Set `EMAIL_DISABLED=true` in development to log emails instead of sending them; 
 | `GET /api/menu?…&limit=24&skip=0` | one page of it: `{ items, total }` |
 | `GET /api/menu/suggestions?bag=&gap=` | up to 10 items to add to a bag |
 | `POST /api/auth/send-otp` → `verify-otp` → `register` · `login` · `forgot-password` · `reset-password` | accounts |
+| `POST /api/auth/delete-account` · `keep-account` | delete a customer account in 7 days, or change your mind |
 | `POST /api/order/quote` · `POST /api/order` (cash) · `GET /api/order/my` · `GET /api/order/:id/invoice` | orders |
 | `POST /api/payment/create-order` → `POST /api/payment/verify` | Razorpay; the amount is always priced on the server |
 | `/api/admin/stats`, `/orders`, `/orders/:id/status`, `/orders/:id/assign-delivery`, `/users` | admin |
@@ -47,6 +48,10 @@ Socket.IO connections authenticate with the JWT (`auth: { token }`) and receive 
 ## Costs and profit
 
 An admin can enter what each item (or each size) costs. Costs are kept apart, in `Menu.costs` and `Order.costs`, and left out of every query that doesn't ask for them, so customers, staff and riders never receive them; keep it that way (`services/costs.js`). An order saves the costs of its items when it's placed, so a later change doesn't rewrite past profit; items sold before their cost was entered use the one they have now. Profit is the money received minus the cost of the items, for delivered orders and counter sales. What customers pay with points or cashback isn't money received.
+
+## Deleting accounts
+
+Customers can delete their own account (`services/accounts.js`). It goes `ACCOUNT_DELETE_DAYS` (7) after they ask, checked when the server starts and every hour; an account with an order on its way waits a day at a time. The account, addresses and points are removed. Orders stay for the sales figures without the name, contact details, street address or note. The mobile number is remembered for a year (`PhoneUse.expiresAt`, removed by MongoDB itself), so signing up again doesn't clear dues or a cash-on-delivery block, or give a second welcome bonus.
 
 ## Notes on existing data
 

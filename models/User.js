@@ -15,6 +15,8 @@ const userSchema = new mongoose.Schema(
     // (password change or reset, account disabled).
     tokenVersion: { type: Number, default: 0 },
     numberChangedAt: Date,
+    // Set when a customer asks to delete their account: the day it goes (services/accounts.js).
+    deleteAt: { type: Date, index: true, sparse: true },
     // Cash on delivery is turned off after a COD order is wasted through the
     // customer's fault (refused at the door, cancelled after cooking). Only an admin
     // turns it back on. `order` is the order that caused it.
@@ -56,6 +58,7 @@ userSchema.methods.toPublic = function () {
     role: this.role,
     isActive: this.isActive,
     codBlocked: !!this.cod?.blocked,
+    deleteAt: this.deleteAt || null,
     createdAt: this.createdAt,
   };
 };

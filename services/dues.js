@@ -69,4 +69,7 @@ async function chargeForWaste(order, { reason, dispatched, by }) {
 // Admin: cancel what a customer owes.
 const waiveAll = (userId, by) => Due.updateMany({ user: userId, status: "open" }, { $set: { status: "waived", by } });
 
-module.exports = { wasteChargeFor, chargeForWaste, openFor, claim, reopen, chargeCod, waiveAll };
+// Someone whose account was deleted signed up again: they still owe what they owed.
+const moveTo = (userId, fromIds) => Due.updateMany({ user: { $in: fromIds }, status: "open" }, { $set: { user: userId } });
+
+module.exports = { wasteChargeFor, chargeForWaste, openFor, claim, reopen, chargeCod, waiveAll, moveTo };

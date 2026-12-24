@@ -39,8 +39,23 @@ const record = (number, userId) =>
 async function inheritedCodBlock(number) {
   const { ids } = await accountsUsing(number);
   if (!ids.size) return null;
-  const blocked = await User.findOne({ _id: { $in: [...ids] }, "cod.blocked": true }).select("cod").lean();
+  const blocked =
+    (await User.findOne({ _id: { $in: [...ids] }, "cod.blocked": true }).select("cod").lean()) ||
+    (await PhoneUse.findOne({ number, user: { $in: [...ids] }, "cod.blocked": true }).lean());
   return blocked ? { ...blocked.cod, reason: `${blocked.cod.reason || "Cash on delivery turned off"}, on another account with this number` } : null;
 }
 
-module.exports = { checkAvailable, record, inheritedCodBlock };
+// The account is being deleted. Its numbers are remembered for one more year, so that
+// deleting and signing up again doesn't undo a cash-on-delivery block or what is owed.
+async function retire(user) {
+  await record(user.number, user._id);
+  await PhoneUse.updateMany(
+    { user: user._id },
+    { $set: { expiresAt: new Date(Date.now() + YEAR), ...(user.cod?.blocked ? { cod: user.cod } : {}) } }
+  );
+}
+
+// Ids of deleted accounts that had this number in the last year.
+const deletedAccounts = (number) => PhoneUse.distinct("user", { number, expiresAt: { $gt: new Date() } });
+
+module.exports = { checkAvailable, record, inheritedCodBlock, retire, deletedAccounts };

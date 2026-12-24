@@ -139,6 +139,9 @@ const PHONE = {
   changeEveryDays: num(process.env.PHONE_CHANGE_EVERY_DAYS, 30),
 };
 
+// A customer who asks to delete their account can change their mind for this long.
+const ACCOUNT_DELETE_DAYS = num(process.env.ACCOUNT_DELETE_DAYS, 7);
+
 const CANCEL_WINDOW_MINUTES = num(process.env.CANCEL_WINDOW_MINUTES, 2);
 
 const ROLES = ["user", "admin", "staff", "delivery"];
@@ -184,6 +187,7 @@ module.exports = {
   RUPEE_DEAL,
   LOYALTY,
   CANCEL_WINDOW_MINUTES,
+  ACCOUNT_DELETE_DAYS,
   ROLES,
   COUNTER,
   FAILED_DELIVERY_REASONS,

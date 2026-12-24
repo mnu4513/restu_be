@@ -8,6 +8,8 @@ const loyalty = require("../services/loyalty");
 const { otpEmail } = require("../utils/emailTemplates");
 const { APP_NAME, PHONE } = require("../config/constants");
 const phones = require("../services/phone");
+const accounts = require("../services/accounts");
+const dues = require("../services/dues");
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_RESEND_MS = 45 * 1000;
@@ -127,7 +129,10 @@ exports.register = handle(async (req, res) => {
   const cod = await phones.inheritedCodBlock(number);
   const user = await User.create({ name, email, number, password, ...(cod ? { cod } : {}) });
   await phones.record(number, user._id);
-  const bonus = await loyalty.grantWelcome(user).catch((err) => {
+  // Back after deleting an account: anything owed comes along, and there's no second welcome bonus.
+  const before = await phones.deletedAccounts(number);
+  if (before.length) await dues.moveTo(user._id, before);
+  const bonus = before.length ? null : await loyalty.grantWelcome(user).catch((err) => {
     console.error("Welcome bonus failed:", err.message);
     return null;
   });
@@ -208,6 +213,18 @@ exports.updateProfile = handle(async (req, res) => {
     await phones.record(changed.to, user._id);
   }
   res.json({ success: true, user: user.toPublic() });
+});
+
+// POST /api/auth/delete-account { password } - deletes the account in ACCOUNT_DELETE_DAYS days
+exports.deleteAccount = handle(async (req, res) => {
+  const user = await User.findById(req.user._id).select("+password");
+  if (!(await user.checkPassword(String(req.body.password || "")))) fail(400, "That password is incorrect");
+  res.json({ success: true, user: (await accounts.scheduleDeletion(user)).toPublic() });
+});
+
+// POST /api/auth/keep-account - the customer changed their mind
+exports.keepAccount = handle(async (req, res) => {
+  res.json({ success: true, user: (await accounts.keep(req.user)).toPublic() });
 });
 
 // PUT /api/auth/password { currentPassword, newPassword }

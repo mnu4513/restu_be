@@ -178,6 +178,7 @@ exports.updateUser = handle(async (req, res) => {
   if (req.body.role !== undefined) {
     if (!ROLES.includes(req.body.role)) fail(400, "Unknown role");
     user.role = req.body.role;
+    if (user.role !== "user") user.deleteAt = undefined; // only customer accounts delete themselves
   }
   if (req.body.isActive !== undefined) user.isActive = Boolean(req.body.isActive);
   const accessChanged = user.isModified("role") || user.isModified("isActive");

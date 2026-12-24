@@ -140,3 +140,21 @@ exports.otpEmail = (name, otp) =>
      <p style="font-family:Georgia,serif;font-size:34px;letter-spacing:10px;color:#1f1b16;margin:20px 0">${otp}</p>
      <p style="color:#9a8f80">If you didn't ask for this, you can ignore this email.</p>`
   );
+
+const longDate = (d) => new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata" });
+
+exports.deletionScheduled = (user) =>
+  layout(
+    "Your account will be deleted.",
+    `<p>Hello ${esc(user.name.split(" ")[0])}, we'll delete your ${esc(APP_NAME)} account on <b>${longDate(user.deleteAt)}</b>, as you asked. Your saved addresses and points go with it.</p>
+     <p>Changed your mind, or wasn't this you? Sign in before then and choose <b>Keep my account</b>. If it wasn't you, change your password too.</p>
+     ${button(`${SITE}/delete-account`, "KEEP MY ACCOUNT")}`
+  );
+
+exports.accountDeleted = (name) =>
+  layout(
+    "Your account is deleted.",
+    `<p>Goodbye ${esc(name.split(" ")[0])}. Your ${esc(APP_NAME)} account, saved addresses and points have been deleted.</p>
+     <p>We keep a record of past orders for our accounts, without your name, contact details or street address. We remember your mobile number for one year, only to prevent misuse of offers and cash on delivery.</p>
+     <p>You're welcome back any time.</p>`
+  );

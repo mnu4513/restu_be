@@ -19,6 +19,7 @@ Set `EMAIL_DISABLED=true` in development to log emails instead of sending them; 
 |---|---|
 | `GET /api/meta` | categories, delivery fee, free-delivery threshold, tax, cancel window |
 | `GET /api/menu?category=&q=&featured=1` · `GET /api/menu/:id` | public catalogue |
+| `GET /api/menu/suggestions?bag=&gap=` | up to 10 items to add to a bag |
 | `POST /api/auth/send-otp` → `verify-otp` → `register` · `login` · `forgot-password` · `reset-password` | accounts |
 | `POST /api/order/quote` · `POST /api/order` (cash) · `GET /api/order/my` · `GET /api/order/:id/invoice` | orders |
 | `POST /api/payment/create-order` → `POST /api/payment/verify` | Razorpay; the amount is always priced on the server |
@@ -39,6 +40,7 @@ Socket.IO connections authenticate with the JWT (`auth: { token }`) and receive 
 
 - **Pay-online offer**: paying online for items worth ₹800+ takes 5% off them, at most ₹100, with no code (`ONLINE_OFFER_*`). It replaced a cashback offer; orders placed while that ran still get theirs on delivery.
 - **₹1 item**: with items worth ₹400+, a customer can add one item from a list for ₹1. The admin picks the list and the amount under Admin → ₹1 items; there is no offer until then (`services/rupeeDeal.js`).
+- **Suggestions** in the bag and at checkout (`services/suggestions.js`) put items that reach the next offer first, then what the customer buys often, what others buy with the bag, and best sellers.
 - **Coupons** don't stack: an order gets its coupon or the pay-online offer, whichever saves more, and an order that uses a coupon gets no ₹1 item.
 
 ## Costs and profit

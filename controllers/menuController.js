@@ -3,6 +3,7 @@ const { handle, fail, escapeRegex, isObjectId } = require("../utils/http");
 const { CATEGORIES } = require("../config/constants");
 const barcodes = require("../services/barcode");
 const costs = require("../services/costs");
+const suggestions = require("../services/suggestions");
 
 const SORTS = {
   featured: { isFeatured: -1, createdAt: -1 },
@@ -35,6 +36,13 @@ exports.getMenu = handle(async (req, res) => {
 // GET /api/admin/menu  (admin) - every item, newest first, with what it costs us
 exports.getMenuWithCosts = handle(async (_req, res) => {
   res.json(await Menu.find().select("+costs").sort(SORTS.newest).lean());
+});
+
+// GET /api/menu/suggestions?bag=<id>,<id>&gap=  - up to 10 items to add to a bag; `gap` is
+// what's missing to the next offer. A signed-in customer's own favourites come first.
+exports.getSuggestions = handle(async (req, res) => {
+  const items = await suggestions.forBag({ bag: String(req.query.bag || "").split(","), gap: Number(req.query.gap) || 0, user: req.user });
+  res.json({ success: true, items });
 });
 
 // GET /api/menu/:id  (with up to 4 related items from the same sub-category)

@@ -1,8 +1,9 @@
 const router = require("express").Router();
 const c = require("../controllers/menuController");
-const { protect, admin, team } = require("../middleware/authMiddleware");
+const { protect, optionalAuth, admin, team } = require("../middleware/authMiddleware");
 
 router.get("/", c.getMenu);
+router.get("/suggestions", optionalAuth, c.getSuggestions);
 router.get("/:id", c.getMenuItem);
 // Staff add and edit products (prices too); only an admin deletes them.
 router.post("/", protect, team, c.addMenuItem);
